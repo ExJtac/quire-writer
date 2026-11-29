@@ -4,12 +4,38 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      webkit_mail_merge:
+        description: Run just the WebKit mail merge authoring and import tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  webkit-mail-merge:
+    if: inputs.webkit_mail_merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps webkit
+      - run: npm test -- tests/editor.spec.ts --project=webkit --workers=1 --grep 'authors record rules|groups recipients'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: failure()
+        with:
+          name: verification-webkit-mail-merge
+          path: test-results/
+
   build:
+    if: ${{ !inputs.webkit_mail_merge }}
     strategy:
       fail-fast: false
       matrix:
