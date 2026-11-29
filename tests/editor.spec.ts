@@ -690,6 +690,143 @@ test('exports filtered recipients in order on custom label sheets with unused sl
   await expect(editable(page).last()).toContainText('Eva');
 });
 
+test('builds a one-off custom envelope and keeps both independently placed addresses on one page', async ({ page }, info) => {
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  const panel = merge.locator('#merge-envelopes');
+  await panel.getByText('Envelopes', { exact: true }).click();
+  const save = panel.getByRole('button', { name: 'Save envelope DOCX', exact: true });
+  await expect(save).toBeDisabled();
+  await panel.getByRole('combobox', { name: 'Envelope size', exact: true }).selectOption('custom');
+  await panel.getByLabel('Envelope width (mm)', { exact: true }).fill('200');
+  await panel.getByLabel('Envelope height (mm)', { exact: true }).fill('100');
+  await panel.getByLabel('Return address', { exact: true }).fill('River Hall\n11 Oak Yard');
+  await panel.getByLabel('Delivery address', { exact: true }).fill('Jun Rivera\nSuite 07\n700 Market St\nDuluth, MN 55802');
+  await panel.getByText('Address placement and fonts', { exact: true }).click();
+  const sender = panel.getByRole('group', { name: 'Return address placement' });
+  const delivery = panel.getByRole('group', { name: 'Delivery address placement' });
+  for (const [box, settings] of [[sender, ['12', '10', '52', '40']], [delivery, ['70', '20', '116', '53']]] as const) {
+    for (const [index, label] of ['From left edge', 'From top edge', 'Box width', 'Box height'].entries()) {
+      await box.getByLabel(label + ' (mm)', { exact: true }).fill(settings[index]);
+    }
+  }
+  await delivery.getByRole('combobox', { name: 'Font', exact: true }).selectOption('Times New Roman');
+  await expect(panel.locator('#envelope-preview-sender')).toContainText('11 Oak Yard');
+  await expect(panel.locator('#envelope-preview-delivery')).toContainText('Suite 07');
+  await expect(save).toBeEnabled();
+  await delivery.getByLabel('From left edge (mm)', { exact: true }).fill('60');
+  await expect(panel.locator('#envelope-summary')).toContainText('do not overlap');
+  await expect(save).toBeDisabled();
+  await delivery.getByLabel('From left edge (mm)', { exact: true }).fill('70');
+  await delivery.getByLabel('Box height (mm)', { exact: true }).fill('7');
+  await expect(panel.locator('#envelope-summary')).toContainText('needs more height');
+  await expect(save).toBeDisabled();
+  await delivery.getByLabel('Box height (mm)', { exact: true }).fill('53');
+  const downloading = page.waitForEvent('download');
+  await save.click();
+  const target = info.outputPath('custom-envelope.docx');
+  await (await downloading).saveAs(target);
+  const bytes = await readFile(target);
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(xml).toContain('<w:pgSz w:w="11339" w:h="5669" w:orient="landscape"/>');
+  expect(xml.match(/<w:vMerge w:val="restart"\/>/g)).toHaveLength(2);
+  expect(xml).toMatch(/w:ascii="Times New Roman"[^]*Jun Rivera<\/w:t><w:br\/><w:t[^>]*>Suite 07/);
+  expect(xml).not.toMatch(/w:pageBreakBefore|w:fldSimple/);
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Custom envelope.docx', bytes);
+  await expect(editable(page)).toHaveCount(1);
+  await expect(editable(page)).toContainText('11 Oak Yard');
+  await expect(editable(page)).toContainText('700 Market St');
+});
+
+test('merges a filtered envelope batch and reopens its reusable Word template with saved column matches', async ({ page }, info) => {
+  await openWorkspace(page);
+  let merge = await openMailMerge(page);
+  const rows = [
+    'Display Name,Mail Street,City,State,Postal Code,Country,Include',
+    'Zoë Tan,88 Oak Avenue,Portland,OR,00402,United States,yes',
+    'Omit Person,99 Main Street,Salem,OR,97301,United States,no',
+    'Ada & Team,26 Grove Lane,Duluth,MN,55802,United States,yes',
+  ];
+  const recipients = { name: 'postal.csv', mimeType: 'text/csv', buffer: Buffer.from(rows.join('\n')) };
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
+  await merge.getByText('Match recipient columns', { exact: true }).click();
+  const field = merge.getByRole('combobox', { name: 'Recipient field', exact: true });
+  const column = merge.getByRole('combobox', { name: 'Recipient column', exact: true });
+  await field.selectOption({ label: 'First name' });
+  await column.selectOption({ label: 'Display Name' });
+  await field.selectOption({ label: 'Address line 1' });
+  await column.selectOption({ label: 'Mail Street' });
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Filter column', exact: true }).selectOption('Include');
+  await merge.getByLabel('Contains', { exact: true }).fill('yes');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Display Name');
+  const panel = merge.locator('#merge-envelopes');
+  await panel.getByText('Envelopes', { exact: true }).click();
+  await panel.getByRole('combobox', { name: 'Envelope size', exact: true }).selectOption('dl');
+  await panel.getByLabel('Return address', { exact: true }).fill('Quire Studio\n11 Oak Yard');
+  await expect(panel.locator('#envelope-preview-delivery')).toContainText('Ada & Team');
+  await expect(panel.locator('#envelope-summary')).toHaveText('2 envelopes, one per page.');
+  await merge.getByLabel('Preview recipient', { exact: true }).fill('2');
+  await expect(panel.locator('#envelope-preview-delivery')).toContainText('Zoë Tan');
+  const download = async (name: string, filename: string) => {
+    const downloading = page.waitForEvent('download');
+    await merge.getByRole('button', { name, exact: true }).click();
+    const path = info.outputPath(filename);
+    await (await downloading).saveAs(path);
+    return readFile(path);
+  };
+  const chosen = await JSZip.loadAsync(await download('Save envelope DOCX', 'selected-envelope.docx'));
+  const one = await chosen.file('word/document.xml')!.async('string');
+  expect(one).toContain('Zoë Tan');
+  expect(one).not.toContain('Ada &amp; Team');
+  const batchBytes = await download('Save all envelopes', 'mailing-envelopes.docx');
+  const batch = await JSZip.loadAsync(batchBytes);
+  const xml = await batch.file('word/document.xml')!.async('string');
+  expect(xml).toContain('<w:pgSz w:w="12472" w:h="6236" w:orient="landscape" w:code="27"/>');
+  expect(xml.match(/<w:tbl>/g)).toHaveLength(2);
+  expect(xml.match(/<w:pageBreakBefore\b/g)).toHaveLength(1);
+  expect(xml).toMatch(/Ada &amp; Team[^]*26 Grove Lane[^]*Zoë Tan[^]*88 Oak Avenue[^]*00402/);
+  expect(xml).not.toMatch(/Omit Person|w:fldSimple/);
+  const templateBytes = await download('Save envelope template', 'mailing-envelope-template.dotx');
+  const template = await JSZip.loadAsync(templateBytes);
+  expect(await template.file('[Content_Types].xml')!.async('string')).toContain(dotxMain);
+  expect(await template.file('word/settings.xml')!.async('string')).toMatch(/<w:mainDocumentType w:val="envelopes"\/>[^]*<w:name w:val="Mail Street"\/>/);
+  expect(template.file('word/_rels/settings.xml.rels')).toBeNull();
+  const seed = await template.file('word/document.xml')!.async('string');
+  expect(seed).toContain('ADDRESSBLOCK');
+  expect(seed).not.toMatch(/Ada|Zoë|26 Grove Lane|88 Oak Avenue/);
+
+  await panel.getByRole('combobox', { name: 'Delivery address source', exact: true }).selectOption('custom');
+  const composed = panel.getByLabel('Delivery text and fields', { exact: true });
+  await composed.fill('Attn: ');
+  await panel.getByRole('combobox', { name: 'Envelope recipient column', exact: true }).selectOption('Display Name');
+  await panel.getByRole('button', { name: 'Add field to envelope', exact: true }).click();
+  await expect(composed).toHaveValue('Attn: {{Display Name}}');
+  await expect(panel.locator('#envelope-preview-delivery')).toContainText('Attn: Zoë Tan');
+  const custom = await JSZip.loadAsync(await download('Save envelope template', 'custom-envelope-template.dotx'));
+  expect(await custom.file('word/document.xml')!.async('string')).toMatch(/MERGEFIELD &quot;Display Name&quot;/);
+
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Mailing envelopes.docx', batchBytes);
+  await expect(editable(page)).toHaveCount(2);
+  await expect(editable(page).first()).toContainText('Ada & Team');
+  await expect(editable(page).last()).toContainText('Zoë Tan');
+  await page.locator('#file-input').setInputFiles({ name: 'Reusable envelope.dotx', mimeType: dotxMime, buffer: templateBytes });
+  await expect(page.locator('#doc-name')).toHaveValue('Reusable envelope');
+  merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    ...recipients, buffer: Buffer.from(rows.map((row) => {
+      const [person, street, ...rest] = row.split(',');
+      return [street, person, ...rest].join(',');
+    }).join('\n')),
+  });
+  const merged = await JSZip.loadAsync(await download('Save recipient DOCX', 'reused-envelope.docx'));
+  expect(await merged.file('word/document.xml')!.async('string')).toMatch(/Zoë Tan[^]*88 Oak Avenue[^]*00402/);
+  expect(await merged.file('word/settings.xml')!.async('string')).not.toContain('w:mailMerge');
+});
+
 test('reopens a full 30-label sheet and its continuation without an extra page', async ({ page }, info) => {
   await openWorkspace(page);
   const merge = await openMailMerge(page);

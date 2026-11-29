@@ -15,6 +15,7 @@ import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
 import { mergeDocuments } from './mail-merge';
 import { bindMailMerge, mailMergeMarkup } from './mail-merge-controls';
+import { mailingEnvelopes } from './mailing-envelopes';
 import { mailingLabels } from './mailing-labels';
 import { openMacroDocument, saveMacroDocument } from './macro-word';
 import {
@@ -968,6 +969,10 @@ function onAction(action: string, button?: HTMLButtonElement): void {
           saveLabels: async (layout, contents, recipients, mapping, output) => {
             const labels = await mailingLabels(layout, contents, recipients, mapping, output);
             return saveFile(labels.name, labels.file, labels.kind);
+          },
+          saveEnvelopes: async (layout, contents, source, output) => {
+            const envelope = await mailingEnvelopes(layout, contents, source, output);
+            return saveFile(envelope.name, envelope.file, envelope.kind);
           },
         });
       }

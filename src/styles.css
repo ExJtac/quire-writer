@@ -227,6 +227,21 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 #merge-preview dd { margin: 0; white-space: pre-wrap; }
 #merge-result, #merge-address-result, #merge-greeting-result { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-merge-dialog .dialog-actions { flex-wrap: wrap; }
+.envelope-designer, .envelope-placement { min-width: 0; margin: 0; padding: 0; border: 0; }
+.envelope-placement + .envelope-placement { margin-top: 10px; }
+.envelope-placement legend { font-weight: 700; margin-bottom: 4px; }
+.envelope-measurements { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
+.envelope-measurements input[type="number"] { width: 100%; }
+#envelope-placement { margin: 12px 0; }
+.envelope-preview {
+  position: relative; container-type: inline-size; background: #fff; color: #111;
+  border: 1px solid var(--line); border-radius: 5px;
+  margin: 12px auto 8px;
+}
+.envelope-address-preview {
+  position: absolute; outline: 1px dashed #b3a9bf; overflow: hidden;
+  white-space: pre; line-height: 1.2;
+}
 .label-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
 .label-measurements { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
 #merge-labels .label-measurements input { width: 100%; }

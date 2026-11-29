@@ -1,8 +1,8 @@
-import { archiveName, escapeXml, saveWordTemplate, wordDocumentFromBody } from './docx';
-import { mergeDocuments, mergeFieldAttributes, type MergeInsertion } from './mail-merge';
-import { previewCorrespondence, type CorrespondenceInsertion } from './merge-correspondence';
+import { archiveName, saveWordTemplate, wordDocumentFromBody } from './docx';
+import { mergeDocuments } from './mail-merge';
+import { prepareMailingContent, wordFieldRun, type MailingContents } from './mailing-content';
 import type { MergeMapping } from './merge-mapping';
-import { invalidXmlText, recipientText, type Recipients } from './recipient-data';
+import type { Recipients } from './recipient-data';
 
 type Dimensions = {
   paperWidth: number; paperHeight: number; labelWidth: number; labelHeight: number;
@@ -10,10 +10,8 @@ type Dimensions = {
 };
 
 export type LabelLayout = Dimensions & { columns: number; rows: number; firstLabel: number; fontSize: number };
-export type LabelContents = { kind: 'address'; includeCountry: boolean } | { kind: 'custom'; text: string };
 export type LabelOutput = 'sheet' | 'template';
 type MeasuredLayout = LabelLayout & { width: number; height: number; capacity: number };
-type TextLabelPart = { kind: 'literal'; text: string } | Extract<MergeInsertion, { kind: 'field' }>;
 
 export const labelStock = {
   letter30: {
@@ -31,7 +29,6 @@ export const labelStock = {
 const dimensions: readonly (keyof Dimensions)[] = [
   'paperWidth', 'paperHeight', 'labelWidth', 'labelHeight', 'left', 'top', 'horizontalGap', 'verticalGap',
 ];
-const fieldOptions = { before: '', after: '', letterCase: '', picture: '' } as const;
 const horizontalInset = 90;
 const topInset = 70;
 const separatorHeight = 1;
@@ -70,57 +67,14 @@ export function labelSheetCount(input: LabelLayout, records: number): number {
   return records ? Math.ceil((records + firstLabel - 1) / capacity) : 0;
 }
 
-function addressBlock(contents: Extract<LabelContents, { kind: 'address' }>): CorrespondenceInsertion {
-  return { kind: 'ADDRESSBLOCK', country: contents.includeCountry ? '1' : '0' };
-}
-
-export function labelToken(column: string): string {
-  return /[{}]/.test(column) ? '{{"' + column + '"}}' : '{{' + column + '}}';
-}
-
-function labelParts(source: string, columns: string[]): TextLabelPart[] {
-  if (invalidXmlText.test(source)) throw new Error('The label text contains characters that Word documents cannot store.');
-  const parts: TextLabelPart[] = [];
-  let cursor = 0;
-  const literal = (text: string) => {
-    if (text.includes('{{')) throw new Error('Close each label field with two braces.');
-    if (text) parts.push({ kind: 'literal', text });
-  };
-  for (const match of source.matchAll(/\{\{(?:"([^"\r\n]+)"|([^{}\r\n]+))\}\}/g)) {
-    literal(source.slice(cursor, match.index));
-    const name = match[1] ?? match[2];
-    if (!columns.includes(name)) throw new Error('The label uses a missing recipient column named “' + name + '”.');
-    parts.push({ kind: 'field', name, options: fieldOptions });
-    cursor = match.index + match[0].length;
-  }
-  literal(source.slice(cursor));
-  if (!parts.some((part) => part.kind === 'field')) throw new Error('Insert at least one recipient column in the custom label.');
-  return parts;
-}
-
-export function previewLabel(contents: LabelContents, data: Recipients, row: number, matches: MergeMapping): string {
-  if (contents.kind === 'address') return previewCorrespondence(addressBlock(contents), data, row, matches);
-  const parts = labelParts(contents.text, data.columns);
+export function previewLabel(contents: MailingContents, data: Recipients, row: number, matches: MergeMapping): string {
+  const content = prepareMailingContent(contents, data.columns, matches, 'label');
   const record = data.rows[row];
-  if (!record) return '';
-  return parts.map((part) => part.kind === 'literal' ? part.text :
-    recipientText(record[data.columns.indexOf(part.name)])).join('');
-}
-
-function fieldRun(part: MergeInsertion, font: string): string {
-  const { instruction, resolvedNumber } = mergeFieldAttributes(part);
-  return `<w:fldSimple w:instr="${escapeXml(instruction)}"><w:r>${font}<w:t>${escapeXml(resolvedNumber)}</w:t></w:r></w:fldSimple>`;
-}
-
-function literalRun(text: string, font: string): string {
-  const content = text.split(/(\r\n|\r|\n|\t)/).filter(Boolean).map((segment) =>
-    segment === '\t' ? '<w:tab/>' : /^[\r\n]/.test(segment) ? '<w:br/>' :
-      `<w:t xml:space="preserve">${escapeXml(segment)}</w:t>`);
-  return `<w:r>${font}${content.join('')}</w:r>`;
+  return record ? content.value(record) : '';
 }
 
 function labelSheet(layout: MeasuredLayout, content: string, font: string, first: number, end: number, sheet: number): string {
-  const repeat = fieldRun({ kind: 'NEXT' }, font) + content;
+  const repeat = wordFieldRun({ kind: 'NEXT' }, font) + content;
   const lineHeight = Math.round(layout.fontSize * 24);
   const textProperties = `<w:pPr><w:spacing w:before="0" w:after="0" w:line="${lineHeight}" w:lineRule="exact"/>` +
     `<w:ind w:left="${horizontalInset}" w:right="${horizontalInset}"/>${font}</w:pPr>`;
@@ -153,7 +107,7 @@ function labelSheet(layout: MeasuredLayout, content: string, font: string, first
 }
 
 export async function mailingLabels(
-  input: LabelLayout, contents: LabelContents, recipients: Recipients, matches: MergeMapping, output: LabelOutput,
+  input: LabelLayout, contents: MailingContents, recipients: Recipients, matches: MergeMapping, output: LabelOutput,
 ): Promise<{ file: Blob; name: string; kind: 'docx' | 'dotx' }> {
   const layout = measure(input);
   const template = output === 'template';
@@ -163,9 +117,7 @@ export async function mailingLabels(
   if (!template && !recipients.rows.length) throw new Error('No recipients match the current filter.');
   if (pages > 500) throw new Error('A label document can contain up to 500 sheets. Filter or split the recipient list.');
   const font = `<w:rPr><w:sz w:val="${layout.fontSize * 2}"/><w:szCs w:val="${layout.fontSize * 2}"/></w:rPr>`;
-  const content = contents.kind === 'address' ? fieldRun(addressBlock(contents), font) :
-    labelParts(contents.text, recipients.columns).map((part) =>
-      part.kind === 'literal' ? literalRun(part.text, font) : fieldRun(part, font)).join('');
+  const content = prepareMailingContent(contents, recipients.columns, matches, 'label').words(font);
   // The merge engine parses and clones the expanded XML in memory.
   if (new TextEncoder().encode(content).byteLength * (end - first) > maxLabelContentBytes) {
     throw new Error('The repeated label markup exceeds 16 MB. Simplify the label or split the recipient list.');

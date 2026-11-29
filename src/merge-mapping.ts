@@ -1,3 +1,5 @@
+import { escapeXml } from './docx';
+
 // Word assigns these predefined fields by position in a complete ODSO map.
 export const wordMergeFields = {
   Unique: ['Unique identifier', 'Unique', 'ID'],
@@ -72,4 +74,16 @@ export function readMergeMapping(mailMerge: Element): MergeMapping {
     if (field && name && value('type') !== 'null') mapping[field] = name;
   });
   return mapping;
+}
+export function wordMergeMappings(columns: string[], matched: MergeMapping): string {
+  if (!columns.length) return '';
+  const mapping = matchMergeColumns(columns, matched);
+  // Word reads these entries by position, including unmapped slots.
+  return '<w:odso>' + fields.map((field) => {
+    const name = mapping[field] ?? '';
+    const column = columns.indexOf(name);
+    const type = column < 0 ? 'null' : 'dbColumn';
+    return `<w:fieldMapData><w:type w:val="${type}"/>${column < 0 ? '' : `<w:name w:val="${escapeXml(name)}"/>`}` +
+      `<w:mappedName w:val="${escapeXml(wordMergeFields[field][0])}"/><w:column w:val="${Math.max(0, column)}"/></w:fieldMapData>`;
+  }).join('') + '</w:odso>';
 }

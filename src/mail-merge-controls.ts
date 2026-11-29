@@ -5,7 +5,10 @@ import { wordMergeFields, type MergeMapping, type WordMergeField } from './merge
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
 import { bindMailLabels, mailLabelsMarkup } from './label-controls';
-import type { LabelContents, LabelLayout, LabelOutput } from './mailing-labels';
+import type { LabelLayout, LabelOutput } from './mailing-labels';
+import type { MailingContents } from './mailing-content';
+import { bindEnvelopes, envelopeMarkup } from './envelope-controls';
+import type { EnvelopeContents, EnvelopeLayout, EnvelopeOutput, EnvelopeSource } from './mailing-envelopes';
 import { bindMergeAnswer, bindMergePrompts, mergeAnswerDialog, mergePromptFields } from './merge-prompt-controls';
 import type { RequestMergeAnswer } from './merge-prompts';
 
@@ -102,6 +105,7 @@ export const mailMergeMarkup = `
           <button type="button" id="merge-all" class="primary">Save all as ZIP</button>
         </div>
       </div>
+      ${envelopeMarkup}
       <p id="merge-status" role="status" class="dialog-hint"></p>
       <div class="dialog-actions"><button id="merge-close">Done</button></div>
     </form>
@@ -111,8 +115,9 @@ export const mailMergeMarkup = `
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
   save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping, ask: RequestMergeAnswer) => Promise<boolean>;
-  saveLabels: (layout: LabelLayout, contents: LabelContents, recipients: Recipients, mapping: MergeMapping,
+  saveLabels: (layout: LabelLayout, contents: MailingContents, recipients: Recipients, mapping: MergeMapping,
     output: LabelOutput) => Promise<boolean>;
+  saveEnvelopes: (layout: EnvelopeLayout, contents: EnvelopeContents, source: EnvelopeSource, output: EnvelopeOutput) => Promise<boolean>;
 };
 
 export function bindMailMerge(dialog: HTMLDialogElement) {
@@ -201,6 +206,16 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       showStatus(saved ? (output === 'sheet' ? 'Mailing labels exported.' : 'Mailing label template exported.') : '');
     });
   });
+  const envelopes = bindEnvelopes(dialog.querySelector<HTMLDetailsElement>('#merge-envelopes')!, (layout, contents, source, output) => {
+    if (!actions) return;
+    const save = actions.saveEnvelopes;
+    void doWork(async () => {
+      showStatus('Preparing envelopes…');
+      const saved = await save(layout, contents, source, output);
+      const result = { selected: 'Envelope exported.', batch: 'Envelopes exported.', template: 'Envelope template exported.' };
+      showStatus(saved ? result[output] : '');
+    });
+  });
 
   function condition(): MergeCondition {
     return { comparison: comparison.value as MergeComparison, compareTo: compareTo.value, yes: yes.value, no: no.value };
@@ -268,6 +283,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     updateCondition(row);
     updateCorrespondence();
     labels.update(data, recipient.valueAsNumber - 1, columnMatches);
+    envelopes.update(data, recipient.valueAsNumber - 1, columnMatches);
     preview.replaceChildren();
     if (!data || !row) return;
     data.columns.forEach((name, index) => {
@@ -343,6 +359,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
     single.disabled = locked || !visible?.rows[recipient.valueAsNumber - 1];
     labels.lock(locked);
+    envelopes.lock(locked);
     prompts.lock(locked);
   }
 
@@ -517,6 +534,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     else columnMatches[fieldName] = matchColumn.value === 'none' ? '' : recipients?.columns[Number(matchColumn.value)];
     updateCorrespondence();
     labels.update(visible, recipient.valueAsNumber - 1, columnMatches);
+    envelopes.update(visible, recipient.valueAsNumber - 1, columnMatches);
   });
   insertMapped.addEventListener('click', () => insertField({ kind: 'mappedField', field: matchField.value as WordMergeField, options: fieldOptions() }));
   for (const control of [addressCountry, greetingName, greetingBefore, greetingAfter, greetingAlternate]) {
@@ -550,6 +568,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       greetingAfter.value = ',';
       greetingAlternate.value = 'Hello,';
       labels.reset();
+      envelopes.reset();
       prompts.reset();
       enable(false);
       render();

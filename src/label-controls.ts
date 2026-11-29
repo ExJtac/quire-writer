@@ -1,4 +1,5 @@
-import { labelSheetCount, labelStock, labelToken, previewLabel, type LabelContents, type LabelLayout, type LabelOutput } from './mailing-labels';
+import { labelSheetCount, labelStock, previewLabel, type LabelLayout, type LabelOutput } from './mailing-labels';
+import { mailingFieldToken, type MailingContents } from './mailing-content';
 import type { MergeMapping } from './merge-mapping';
 import type { Recipients } from './recipient-data';
 
@@ -48,7 +49,7 @@ export const mailLabelsMarkup = `
     </fieldset>
   </details>`;
 
-type Request = (layout: LabelLayout, contents: LabelContents, output: LabelOutput) => void;
+type Request = (layout: LabelLayout, contents: MailingContents, output: LabelOutput) => void;
 
 export function bindMailLabels(panel: HTMLDetailsElement, request: Request) {
   const fields = panel.querySelector('fieldset')!;
@@ -80,7 +81,7 @@ export function bindMailLabels(panel: HTMLDetailsElement, request: Request) {
     return Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.valueAsNumber])) as LabelLayout;
   }
 
-  function contents(): LabelContents {
+  function contents(): MailingContents {
     return mode.value === 'custom' ? { kind: 'custom', text: body.value } : { kind: 'address', includeCountry: country.checked };
   }
 
@@ -116,7 +117,7 @@ export function bindMailLabels(panel: HTMLDetailsElement, request: Request) {
   panel.addEventListener('input', refresh);
   panel.addEventListener('toggle', refresh);
   insert.addEventListener('click', () => {
-    body.setRangeText(labelToken(column.value), body.selectionStart, body.selectionEnd, 'end');
+    body.setRangeText(mailingFieldToken(column.value), body.selectionStart, body.selectionEnd, 'end');
     body.focus();
     refresh();
   });

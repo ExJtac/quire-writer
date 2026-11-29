@@ -1,7 +1,7 @@
 import { parse } from 'csv-parse/browser/esm/sync';
 import JSZip from 'jszip';
 import { keepPackagedMediaUncompressed } from './attachment-package';
-import { archiveName, DOCX, documentName, wordNamespace } from './docx';
+import { archiveName, DOCX, documentName, wordNamespace, wordSettingsType } from './docx';
 import { comparisonFields, comparisonSource, conditionalSource, evaluateConditional, expressionFields, fieldKeyword,
   parseConditional, parseRecordComparison, quoteFieldText, resolveComparison, resolveExpression,
   type ComparisonInstruction, type ComparisonOptions, type ConditionalInstruction, type MergeCondition, type RawInstruction,
@@ -18,7 +18,6 @@ import { invalidXmlText, maxRecipientRows, recipientText, validMergeColumn, vali
 
 const xmlNamespace = 'http://www.w3.org/XML/1998/namespace';
 const wordPartType = /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.(document\.main|header|footer|footnotes|endnotes)\+xml$/;
-const settingsPartType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml';
 const recipientPartTypes = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.mailMergeRecipientData+xml',
   'application/vnd.ms-word.mailMergeRecipientData+xml',
@@ -599,11 +598,11 @@ export async function mergeDocuments(
       removedRecipients = true;
       continue;
     }
-    if (!wordPartType.test(type) && type !== settingsPartType) continue;
+    if (!wordPartType.test(type) && type !== wordSettingsType) continue;
     const source = path && zip.file(path);
     if (!source) throw new Error('A Word document part could not be read.');
     const xml = parseXml(await source.async('string'));
-    if (type === settingsPartType) {
+    if (type === wordSettingsType) {
       wordMapping = await detachRecipientSource(zip, path, xml);
       continue;
     }

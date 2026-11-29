@@ -12,6 +12,7 @@ export { contentNamespace, relationshipNamespace } from './package-xml';
 
 export const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
+export const wordSettingsType = wordMime + 'settings+xml';
 const macroMime = 'application/vnd.ms-word.';
 export const wordFormats = {
   docx: { mime: DOCX, mainType: wordMime + 'document.main+xml' },
@@ -153,21 +154,24 @@ function documentBlock(block: DocumentBlock, palette: DocumentPalette): string {
     `</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rows}</w:tbl>`;
 }
 
-export async function wordDocumentFromBody(body: string, palette: DocumentPalette = defaultPalette): Promise<Blob> {
+export async function wordDocumentFromBody(body: string, palette: DocumentPalette = defaultPalette, settings?: string): Promise<Blob> {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', `${xml}<Types xmlns="${contentNamespace}">
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
     <Default Extension="xml" ContentType="application/xml"/>
     <Override PartName="/word/document.xml" ContentType="${mainType}"/>
     <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+    ${settings ? `<Override PartName="/word/settings.xml" ContentType="${wordSettingsType}"/>` : ''}
   </Types>`);
   zip.file('_rels/.rels', `${xml}<Relationships xmlns="${relationshipNamespace}">
     <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
   </Relationships>`);
   zip.file('word/_rels/document.xml.rels', `${xml}<Relationships xmlns="${relationshipNamespace}">
     <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+    ${settings ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>' : ''}
   </Relationships>`);
   zip.file(documentPath, `${xml}<w:document xmlns:w="${wordNamespace}"><w:body>${body}</w:body></w:document>`);
+  if (settings) zip.file('word/settings.xml', `${xml}<w:settings xmlns:w="${wordNamespace}">${settings}</w:settings>`);
   const headingFont = palette.headingFont ? `<w:rFonts w:ascii="${palette.headingFont}" w:hAnsi="${palette.headingFont}"/>` : '';
   const starter = palette === defaultPalette;
   zip.file('word/styles.xml', `${xml}<w:styles xmlns:w="${wordNamespace}">

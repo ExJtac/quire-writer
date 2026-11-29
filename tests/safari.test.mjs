@@ -270,6 +270,18 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   const labelXml = await labels.file('word/document.xml').async('string');
   assert.match(labelXml, /<w:tblLayout w:type="fixed"\/>/);
   assert.match(labelXml, /Ada[\s\S]*London/);
+  await click('#merge-envelopes > summary');
+  await execute(() => {
+    const stock = document.querySelector('#envelope-stock');
+    stock.value = 'dl';
+    stock.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect.poll(() => read('#envelope-preview-delivery')).toContain('Ada');
+  await click('#envelope-selected');
+  const envelope = await wordDownload('Mailing envelope.docx');
+  const envelopeXml = await envelope.file('word/document.xml').async('string');
+  assert.match(envelopeXml, /<w:pgSz w:w="12472" w:h="6236" w:orient="landscape" w:code="27"\/>/);
+  assert.match(envelopeXml, /Ada[\s\S]*London/);
   await click('#merge-close');
 
   await click(`${page} .superdoc-fragment`);

@@ -168,6 +168,26 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     const [attachment] = second.file(/^customXml\/quire-media\/[^/]+\.bin$/);
     assert.deepEqual(await attachment.async('nodebuffer'), originalBytes);
 
+    const envelopes = merge.locator('#merge-envelopes');
+    await envelopes.getByText('Envelopes', { exact: true }).click();
+    await envelopes.getByRole('combobox', { name: 'Delivery address source', exact: true }).selectOption('manual');
+    await envelopes.getByLabel('Delivery address', { exact: true }).fill('Records desk\n700 Market Street');
+    const envelopePath = join(temp, 'Mailing envelope.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (options.filters[0].extensions[0] !== 'docx' || !options.defaultPath.endsWith('Mailing envelope.docx')) {
+          throw new Error('Expected the envelope Word document save dialog.');
+        }
+        return { filePath, canceled: false };
+      };
+    }, envelopePath);
+    await envelopes.getByRole('button', { name: 'Save envelope DOCX', exact: true }).click();
+    await expect(merge.locator('#merge-status')).toHaveText('Envelope exported.');
+    const envelope = await JSZip.loadAsync(await readFile(envelopePath));
+    const envelopeBody = await envelope.file('word/document.xml').async('string');
+    assert.match(envelopeBody, /<w:pgSz w:w="13680" w:h="5940" w:orient="landscape" w:code="20"\/>/);
+    assert.match(envelopeBody, /Records desk<\/w:t><w:br\/><w:t[^>]*>700 Market Street/);
+
     await merge.getByRole('button', { name: 'Done', exact: true }).click();
     await page.locator('.quick-menu summary').click();
     await page.getByRole('button', { name: 'Attachments…', exact: true }).click();

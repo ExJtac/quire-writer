@@ -61,6 +61,8 @@ Use **Prompts and bookmarks** to add text supplied during an export. **Fill in**
 
 Open **Mailing labels** in the merge dialog to choose US Letter or A4 stock, or enter custom sheet measurements in millimetres. Set the first label position to leave used labels blank on the first sheet. Use an address block with the current recipient mapping, or compose custom text and add recipient columns. **Save labels DOCX** puts the filtered and sorted recipients into one printable document. **Save label template** creates a reusable Word template with the fields and record rules for one sheet. The template saves the selected starting position as part of its layout.
 
+Open **Envelopes** in the merge dialog to type a one-off delivery address or use the selected recipient, with an optional return address. Choose US #10, Monarch, DL, C5, C6, or enter a custom size in millimetres. **Address placement and fonts** adjusts both address boxes from the paper edges, and the preview shows the selected recipient. **Save all envelopes** puts up to 500 filtered and sorted recipients in one DOCX with one envelope per page. **Save envelope template** creates a reusable DOTX with the current layout and native Word fields for recipient-based addresses. Choose the matching paper size and feed direction in the printer dialog. [Word envelope printing](https://support.microsoft.com/en-us/word/mail-merge-with-envelopes)
+
 Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
 
 ## Coauthor a document
