@@ -1,10 +1,15 @@
+import { vbaProjectLimit } from './vba-compression';
+
 export type VbaModule = { name: string; kind: string; readOnly: boolean; private: boolean } &
   ({ source: string; error?: never } | { source?: never; error: string });
 export type VbaInventory = { name: string; modules: VbaModule[]; access: 'visible' | 'protected' | 'unknown' };
-export type VbaResponse = { inventory: VbaInventory } | { error: string };
+export type VbaEdit = { moduleIndex: number; source: string };
+export type VbaRequest = { project: ArrayBuffer; edit?: VbaEdit };
+export type VbaResult = { inventory: VbaInventory; project?: ArrayBuffer };
+export type VbaResponse = VbaResult | { error: string };
 
-export function inspectVba(project: ArrayBuffer, signal: AbortSignal): Promise<VbaInventory> {
-  if (project.byteLength > 16 * 1024 * 1024) return Promise.reject(new Error('VBA projects over 16 MB can be preserved but are too large to inspect.'));
+export function readVba(project: ArrayBuffer, signal: AbortSignal, edit?: VbaEdit): Promise<VbaResult> {
+  if (project.byteLength > vbaProjectLimit) return Promise.reject(new Error('VBA projects over 16 MB can be preserved but are too large to open in the VBA editor.'));
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./vba-inspector-worker.ts', import.meta.url), { type: 'module' });
     const finish = () => {
@@ -15,14 +20,14 @@ export function inspectVba(project: ArrayBuffer, signal: AbortSignal): Promise<V
     const abort = () => { finish(); reject(new DOMException('The VBA inspector was closed.', 'AbortError')); };
     const timeout = setTimeout(() => {
       finish();
-      reject(new Error('The VBA project took too long to inspect.'));
+      reject(new Error('The VBA project took too long to process.'));
     }, 30_000);
     if (signal.aborted) { abort(); return; }
     signal.addEventListener('abort', abort, { once: true });
     worker.addEventListener('message', ({ data }: MessageEvent<VbaResponse>) => {
       finish();
       if ('error' in data) reject(new Error(data.error));
-      else resolve(data.inventory);
+      else resolve(data);
     });
     worker.addEventListener('error', () => {
       finish();
@@ -30,7 +35,7 @@ export function inspectVba(project: ArrayBuffer, signal: AbortSignal): Promise<V
     });
     try {
       const copy = project.slice(0);
-      worker.postMessage(copy, [copy]);
+      worker.postMessage({ project: copy, edit } satisfies VbaRequest, [copy]);
     } catch (error) {
       finish();
       reject(error);

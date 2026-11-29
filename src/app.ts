@@ -363,6 +363,7 @@ async function flush(session: Session): Promise<void> {
     const changes = session.changes;
     const edits = session.edits;
     const name = session.name;
+    const macros = session.macros;
     const attachments = session.attachments;
     const attachmentBytes = new Map(session.attachmentBytes);
     try {
@@ -370,7 +371,7 @@ async function flush(session: Session): Promise<void> {
         ? session.file
         : await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
       const draft = { id: session.id, name, revision: session.revision + 1, modified: Date.now() };
-      await writeDraft({ ...draft, file, macros: session.macros, macroFormat: session.macroFormat, attachments },
+      await writeDraft({ ...draft, file, macros, macroFormat: session.macroFormat, attachments },
         session.revision, attachmentBytes);
       session.file = file;
       session.serializedEdits = edits;
@@ -878,9 +879,18 @@ function onAction(action: string, button?: HTMLButtonElement): void {
     case 'keep-template':
       void work(keepPersonalTemplate);
       break;
-    case 'inspect-vba':
-      if (current?.macros) void openVbaInspector(current.macros);
+    case 'inspect-vba': {
+      const session = current;
+      if (!session?.macros) break;
+      void openVbaInspector(session.macros, modeInput.value === 'editing' ? (expected, updated) => {
+        if (current !== session || session.macros !== expected || modeInput.value !== 'editing' || busy) {
+          throw new Error('Return to Editing in the original draft to apply VBA changes.');
+        }
+        session.macros = updated;
+        change(session, false);
+      } : undefined);
       break;
+    }
     case 'duplicate':
       void work(duplicateDraft);
       break;

@@ -141,6 +141,20 @@ export async function openMacroDocument(file: File, format: MacroFormat): Promis
   return { file: await writeWordPackage(zip, 'docx'), macros, macroFormat: format, payloads };
 }
 
+export function replaceVbaSource(previous: VbaProject, project: ArrayBuffer): VbaProject {
+  const bundle = previous.bundle;
+  if (!bundle?.relationships || !bundle.parts.some((part) => part.signature)) return { ...previous, project };
+  const relations = parsePart(decodeVbaXml(bundle.relationships), relationshipNamespace, 'Relationships');
+  for (const relation of [...relations.documentElement.children]) {
+    if (relatedTypes.get(relation.getAttribute('Type') ?? '')?.signature) relation.remove();
+  }
+  const parts = bundle.parts.filter((part) => !part.signature);
+  const relationships = parts.length
+    ? new TextEncoder().encode(new XMLSerializer().serializeToString(relations.documentElement)).buffer
+    : undefined;
+  return { ...previous, project, bundle: { ...bundle, parts, relationships } };
+}
+
 export async function saveMacroDocument(file: Blob, format: MacroFormat, macros?: VbaProject): Promise<Blob> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const manifest = await readManifest(zip);

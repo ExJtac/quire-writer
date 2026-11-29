@@ -4,7 +4,7 @@ import { CFB } from 'xlsx';
 const relationshipNamespace = 'http://schemas.openxmlformats.org/package/2006/relationships';
 const officeRelationship = 'http://schemas.microsoft.com/office/';
 const procedure = 'Attribute VB_Name = "Greeting"\r\nOption Explicit\r\nPublic Function GreetingText() As String\r\n    GreetingText = "Welcome, Zoë"\r\nEnd Function\r\n';
-const documentModule = 'Attribute VB_Name = "ThisDocument"\r\nOption Explicit\r\n';
+const documentModule = 'Attribute VB_Name = "ThisDocument"\r\nOption Explicit\r\n\'Document module.\r\n';
 
 const short = (value: number) => { const result = Buffer.alloc(2); result.writeUInt16LE(value); return result; };
 const number = (value: number) => { const result = Buffer.alloc(4); result.writeUInt32LE(value); return result; };
@@ -12,9 +12,13 @@ const record = (id: number, data = Buffer.alloc(0)) => Buffer.concat([short(id),
 const code = (text: string) => Buffer.from(text, 'latin1');
 const utf16 = (text: string) => Buffer.from(text, 'utf16le');
 
-function literalContainer(data: Buffer): Buffer {
+function literalContainer(data: Buffer, extraFlag = false): Buffer {
   const tokens: Buffer[] = [];
   for (let cursor = 0; cursor < data.length; cursor += 8) tokens.push(Buffer.from([0]), data.subarray(cursor, cursor + 8));
+  if (extraFlag) {
+    if (data.length % 8 !== 0) throw new Error('The extra VBA flag needs a complete preceding token sequence.');
+    tokens.push(Buffer.from([0]));
+  }
   const chunk = Buffer.concat(tokens);
   if (chunk.length > 4096) throw new Error('The fixture needs a smaller literal stream.');
   return Buffer.concat([Buffer.from([1]), short(0xb000 | (chunk.length - 1)), chunk]);
@@ -36,7 +40,7 @@ export function vbaProjectFixture(protectedProject = false): Buffer {
     record(0x04, code('QuireSample')), record(0x05), record(0x40), record(0x06), record(0x3d),
     record(0x07, number(0)), record(0x08, number(0)), record(0x09, number(1)), short(0),
     record(0x0f, short(2)), record(0x13, short(0xffff)),
-    moduleRecord('Greeting', 0x21, prefix.length), moduleRecord('ThisDocument', 0x22, 0, true), record(0x10),
+    moduleRecord('Greeting', 0x21, prefix.length), moduleRecord('ThisDocument', 0x22, prefix.length, true), record(0x10),
   ]);
   const flags = protectedProject
     ? ['CMG="0705D8E3D8EDDBF1DBF1DFF5DFF5"', 'GC="1517CAF1D6F9D7F9D7F9"']
@@ -47,9 +51,12 @@ export function vbaProjectFixture(protectedProject = false): Buffer {
     '', '[Host Extender Info]', '', '[Workspace]', '',
   ].join('\r\n')));
   CFB.utils.cfb_add(blob, 'VBA/dir', literalContainer(directory));
-  CFB.utils.cfb_add(blob, 'VBA/_VBA_PROJECT', Buffer.from('cc61ffff000100', 'hex'));
+  CFB.utils.cfb_add(blob, 'VBA/_VBA_PROJECT', Buffer.from('cc619000000100cace01', 'hex'));
+  CFB.utils.cfb_add(blob, 'VBA/__SRP_0', Buffer.from([3, 1, 4]));
   CFB.utils.cfb_add(blob, 'VBA/Greeting', Buffer.concat([prefix, literalContainer(code(procedure))]));
-  CFB.utils.cfb_add(blob, 'VBA/ThisDocument', literalContainer(code(documentModule)));
+  CFB.utils.cfb_add(blob, 'VBA/ThisDocument', Buffer.concat([prefix, literalContainer(code(documentModule), true)]));
+  CFB.utils.cfb_add(blob, 'FormData/after', Buffer.from('opaque stream'));
+  CFB.utils.cfb_add(blob, 'FormData/BRAVO', Buffer.from('another opaque stream'));
   return CFB.write(blob, { type: 'buffer' }) as Buffer;
 }
 

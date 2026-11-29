@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import JSZip from 'jszip';
-import { utils as excel, write as writeWorkbook } from 'xlsx';
+import { CFB, utils as excel, write as writeWorkbook } from 'xlsx';
+import { decompressVba } from '../src/vba-compression';
 import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project';
 
@@ -1215,6 +1217,7 @@ test('keeps a protected VBA project intact and hides its source', async ({ page 
   await expect(dialog.getByRole('status')).toHaveText('The VBA project is protected.');
   await expect(dialog.getByRole('combobox', { name: 'Module' })).toBeHidden();
   await expect(dialog.getByLabel('Module source', { exact: true })).toBeHidden();
+  await expect(dialog.getByRole('button', { name: 'Edit source', exact: true })).toBeHidden();
   await dialog.getByRole('button', { name: 'Done', exact: true }).click();
   await page.locator('#file-menu summary').click();
   const downloading = page.waitForEvent('download');
@@ -1223,6 +1226,101 @@ test('keeps a protected VBA project intact and hides its source', async ({ page 
   await (await downloading).saveAs(path);
   const saved = await JSZip.loadAsync(await readFile(path));
   expect((await saved.file(original.path)!.async('nodebuffer')).equals(original.project)).toBe(true);
+});
+
+test('edits VBA source through a local draft and exports DOCM and DOTM with valid module streams', async ({ page }, info) => {
+  await openWorkspace(page);
+  const template = await captureDocx(page, info, 'vba-edit-body.docx');
+  const fixture = await signedVbaFixture(template);
+  await page.locator('#file-input').setInputFiles({ name: 'VBA source edit.docm', mimeType: macroDocumentMime,
+    buffer: await template.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('VBA source edit');
+  async function openProject() {
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+    await expect(page.getByText('QuireSample', { exact: true })).toBeVisible();
+  }
+  await openProject();
+  const dialog = page.getByRole('dialog', { name: 'VBA project' });
+  const choose = dialog.getByRole('combobox', { name: 'Module' });
+  const edit = dialog.getByRole('button', { name: 'Edit source', exact: true });
+  const apply = dialog.getByRole('button', { name: 'Apply source changes', exact: true });
+  const source = dialog.getByRole('textbox', { name: 'Edit module source' });
+  await choose.selectOption({ label: 'ThisDocument' });
+  await expect(edit).toBeHidden();
+  await choose.selectOption({ label: 'Greeting' });
+  await edit.click();
+  await apply.click();
+  await expect(dialog.getByRole('status')).toHaveText('The VBA source is unchanged.');
+  await expect(dialog.getByText('Stored signature parts (Legacy, Agile, V3).', { exact: false })).toBeVisible();
+  await edit.click();
+  await source.fill(fixture.procedure.replace('Greeting"', 'Renamed"'));
+  await apply.click();
+  await expect(dialog.getByRole('status')).toContainText('Keep them unchanged');
+  await source.fill(fixture.procedure.replace('Zoë', '東京'));
+  await apply.click();
+  await expect(dialog.getByRole('status')).toContainText('VBA code page 1252 cannot represent');
+  await dialog.getByRole('button', { name: 'Cancel edit', exact: true }).click();
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Welcome, Zoë');
+
+  // Mix repeated and high-entropy text to exercise copy tokens, full chunks, and final raw padding.
+  const comments = Array.from({ length: 153 }, (_, index) =>
+    "'" + createHash('sha512').update(String(index)).digest('base64')).join('\r\n');
+  const edited = fixture.procedure.replace('Welcome, Zoë', 'Reviewed by Noël') +
+    ("'Repeated comment for the compression check.\r\n").repeat(48) + comments + '\r\n';
+  await edit.click();
+  await source.fill(edited);
+  await apply.click();
+  await expect(dialog.getByRole('status')).toHaveText('VBA source applied to this draft. Stored signatures were removed.');
+  await expect(dialog.getByText('Stored signature parts', { exact: false })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('VBA source edit');
+  await openProject();
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Reviewed by Noël');
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+
+  let exportedPath: string | undefined;
+  for (const [extension, action, contentType] of [
+    ['docm', 'Save DOCM with VBA…', docmMain], ['dotm', 'Save Word template with VBA (.dotm)…', dotmMain],
+  ]) {
+    await page.locator('#file-menu summary').click();
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('button', { name: action, exact: true }).click();
+    exportedPath = info.outputPath('source-edited.' + extension);
+    await (await downloading).saveAs(exportedPath);
+    const saved = await JSZip.loadAsync(await readFile(exportedPath));
+    const manifest = await saved.file('[Content_Types].xml')!.async('string');
+    expect(manifest).toContain(contentType);
+    expect(manifest).not.toMatch(/vbaProjectSignature/);
+    for (const [part, bytes] of fixture.linked) {
+      if (part.endsWith('Supplement.xml')) expect(await saved.file(part)!.async('nodebuffer')).toEqual(bytes);
+      else expect(saved.file(part)).toBeNull();
+    }
+    const links = await saved.file(fixture.relationships)!.async('string');
+    expect(links).toContain('wordVbaData');
+    expect(links).not.toMatch(/vbaProjectSignature/);
+    const project = CFB.read(await saved.file(fixture.path)!.async('nodebuffer'), { type: 'buffer' });
+    const original = CFB.read(fixture.project, { type: 'buffer' });
+    const content = (container: typeof project, path: string) => Buffer.from(CFB.find(container, path).content);
+    expect(content(project, '/PROJECT')).toEqual(content(original, '/PROJECT'));
+    expect(content(project, '/FormData/after')).toEqual(content(original, '/FormData/after'));
+    expect(content(project, '/FormData/BRAVO')).toEqual(content(original, '/FormData/BRAVO'));
+    expect(CFB.find(project, '/VBA/__SRP_0')).toBeNull();
+    expect(content(project, '/VBA/_VBA_PROJECT').toString('hex')).toBe('cc61ffff000100');
+    expect(content(project, '/VBA/ThisDocument')).toEqual(content(original, '/VBA/ThisDocument').subarray(4));
+    const packed = content(project, '/VBA/Greeting');
+    const expanded = Buffer.from(decompressVba(packed, 1024 * 1024));
+    expect(expanded.subarray(0, edited.length).toString('latin1')).toBe(edited);
+    expect(expanded.subarray(edited.length).every((byte) => byte === 0)).toBe(true);
+  }
+  await page.locator('#file-input').setInputFiles(exportedPath!);
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('source-edited');
+  await openProject();
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Reviewed by Noël');
+  await choose.selectOption({ label: 'ThisDocument' });
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Attribute VB_Name = "ThisDocument"');
 });
 
 test('preserves edits from two tabs by requiring a separate draft for conflicts', async ({ page, context }) => {

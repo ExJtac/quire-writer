@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { preview } from 'vite';
+import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
 
 const host = '127.0.0.1';
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
@@ -51,7 +52,7 @@ async function availablePort() {
 }
 
 const scenario = controlsOnly ? 'desktop Safari plays standalone HTTP media' :
-  'desktop Safari opens a template, plays an attachment, and exports merged documents and labels';
+  'desktop Safari tests templates, attachment playback, mail merge, and VBA source editing';
 test(scenario, { timeout: 120_000 }, async (t) => {
   const mediaEvents = [];
   const controls = new Map();
@@ -269,4 +270,30 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   const labelXml = await labels.file('word/document.xml').async('string');
   assert.match(labelXml, /<w:tblLayout w:type="fixed"\/>/);
   assert.match(labelXml, /Ada[\s\S]*London/);
+  await click('#merge-close');
+
+  const fixture = await signedVbaFixture(labels);
+  await supplyFile('#file-input', 'Macro review.docm', macroDocumentMime, await labels.generateAsync({ type: 'base64' }));
+  await expect.poll(() => read('#doc-name', 'value')).toBe('Macro review');
+  await click('#file-menu summary');
+  await click('[data-action="inspect-vba"]');
+  await expect.poll(() => read('#vba-source')).toContain('Welcome, Zoë');
+  await click('#vba-edit');
+  await execute(() => {
+    const editor = document.querySelector('#vba-source-edit');
+    editor.value = editor.value.replace('Welcome, Zoë', 'Reviewed by Noël');
+  });
+  await click('#vba-apply');
+  await expect.poll(() => read('#vba-status')).toBe('VBA source applied to this draft. Stored signatures were removed.');
+  await click('#vba-done');
+  await expect.poll(() => read('#save-label')).toBe('Saved on this device');
+  await click('#file-menu summary');
+  await click('[data-action="save-macro"]');
+  const exported = await wordDownload('Macro review.docm');
+  assert.doesNotMatch(await exported.file(fixture.relationships).async('string'), /vbaProjectSignature/);
+  await supplyFile('#file-input', 'Reopened macro.docm', macroDocumentMime, await exported.generateAsync({ type: 'base64' }));
+  await expect.poll(() => read('#doc-name', 'value')).toBe('Reopened macro');
+  await click('#file-menu summary');
+  await click('[data-action="inspect-vba"]');
+  await expect.poll(() => read('#vba-source')).toContain('Reviewed by Noël');
 });

@@ -276,7 +276,7 @@ test('desktop opens an Excel named range and saves the personalized DOCX', { tim
   }
 });
 
-test('desktop inspects VBA and saves Word documents, templates, and source through native dialogs', { timeout: 60_000 }, async () => {
+test('desktop inspects and edits VBA, then saves Word files and source through native dialogs', { timeout: 60_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-vba-'));
   let application;
   try {
@@ -297,7 +297,8 @@ test('desktop inspects VBA and saves Word documents, templates, and source throu
     await page.locator('#file-menu summary').click();
     await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
     const inspector = page.getByRole('dialog', { name: 'VBA project' });
-    await expect(inspector.getByLabel('Module source')).toContainText('Welcome, Zoë');
+    const displayedSource = inspector.getByLabel('Module source', { exact: true });
+    await expect(displayedSource).toContainText('Welcome, Zoë');
     const source = join(temp, 'Greeting.txt');
     await application.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async (_owner, options) => {
@@ -324,6 +325,13 @@ test('desktop inspects VBA and saves Word documents, templates, and source throu
     assert.ok((await saved.file(fixture.relationships).async('nodebuffer')).equals(fixture.projectRels));
     for (const [path, bytes] of fixture.linked) assert.ok((await saved.file(path).async('nodebuffer')).equals(bytes), path);
 
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+    await inspector.getByRole('button', { name: 'Edit source', exact: true }).click();
+    await inspector.getByRole('textbox', { name: 'Edit module source' }).fill(fixture.procedure.replace('Welcome, Zoë', 'Reviewed by Noël'));
+    await inspector.getByRole('button', { name: 'Apply source changes', exact: true }).click();
+    await expect(inspector.getByRole('status')).toHaveText('VBA source applied to this draft. Stored signatures were removed.');
+    await inspector.getByRole('button', { name: 'Done', exact: true }).click();
     const templateFormats = [
       { extension: 'dotm', action: 'Save Word template with VBA (.dotm)…',
         mainType: 'application/vnd.ms-word.template.macroEnabledTemplate.main+xml' },
@@ -345,11 +353,20 @@ test('desktop inspects VBA and saves Word documents, templates, and source throu
       await expect(page.locator('#notice')).toHaveText(`Saved Desktop VBA.${extension}`);
       const template = await JSZip.loadAsync(await readFile(templatePath));
       assert.ok((await template.file('[Content_Types].xml').async('string')).includes(mainType));
-      if (extension === 'dotm') assert.ok((await template.file(fixture.path).async('nodebuffer')).equals(fixture.project));
-      else assert.equal(template.file(fixture.path), null);
+      if (extension === 'dotm') {
+        assert.ok(template.file(fixture.path));
+        assert.doesNotMatch(await template.file(fixture.relationships).async('string'), /vbaProjectSignature/);
+      } else assert.equal(template.file(fixture.path), null);
     }
+    await page.locator('#file-input').setInputFiles(join(temp, 'Native template.dotm'));
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Native template');
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+    await expect(displayedSource).toContainText('Reviewed by Noël');
+    await inspector.getByRole('button', { name: 'Done', exact: true }).click();
     await page.locator('#file-input').setInputFiles(join(temp, 'Native template.dotx'));
     await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Native template');
+    await expect(page.locator('#inspect-vba-action')).toHaveJSProperty('hidden', true);
     await expect(page.locator('#save-label')).toHaveText('Saved on this device');
   } finally {
     await closeApplication(application);

@@ -236,10 +236,12 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 }
 .label-preview:empty { display: none; }
 .vba-dialog { width: min(780px, 94vw); max-height: 90dvh; }
-.vba-dialog pre {
+.vba-dialog :is(pre, textarea) {
   max-height: 48dvh; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 7px;
   background: var(--panel); color: var(--text); font-size: 12px; line-height: 1.55; tab-size: 4;
 }
+.vba-dialog textarea { display: block; width: 100%; height: 40dvh; resize: vertical; font-family: monospace; }
+.vba-dialog :is(.dialog-actions, .merge-control) { flex-wrap: wrap; }
 .template-dialog { width: min(860px, 94vw); max-height: 88dvh; }
 .template-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .template-header h2 { flex: 1; margin: 0; }
