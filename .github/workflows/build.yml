@@ -109,7 +109,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew update
-          brew install --cask libreoffice
+          brew install --cask libreoffice-still
       - name: Smoke-test packaged Linux application
         if: runner.os == 'Linux'
         env:
