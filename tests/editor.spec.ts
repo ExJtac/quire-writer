@@ -430,30 +430,8 @@ test('authors record rules and keeps record numbers distinct from merge sequence
   await expect(merge).toBeHidden();
   await expect(editable(page)).toContainText('«Skip record if»');
   await expect.poll(caretIsInEditor).toBe(true);
-  const inputEvents: string[] = [];
-  page.on('console', (message) => {
-    const text = message.text();
-    if (text.startsWith('Quire input probe ')) inputEvents.push(text.slice('Quire input probe '.length));
-  });
-  await page.evaluate(() => {
-    for (const type of ['keydown', 'beforeinput', 'input']) {
-      document.addEventListener(type, (event) => {
-        const target = event.target as HTMLElement;
-        const caret = document.getSelection();
-        const anchor = caret?.anchorNode;
-        const position = { anchor: anchor?.nodeName, offset: caret?.anchorOffset, element: anchor?.parentElement?.outerHTML.slice(0, 500) };
-        queueMicrotask(() => console.debug('Quire input probe ' + JSON.stringify({ type, target: target.nodeName,
-          editable: target.isContentEditable, prevented: event.defaultPrevented, position })));
-      }, { capture: true, once: true });
-    }
-  });
   await page.keyboard.type('Record ');
-  try {
-    await expect(editable(page)).toContainText('Record ');
-  } catch (error) {
-    await info.attach('Input after merge rule insertion', { body: JSON.stringify(inputEvents), contentType: 'application/json' });
-    throw error;
-  }
+  await expect(editable(page)).toContainText('Record ');
   await openMailMerge(page);
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGEREC');
   await merge.getByRole('button', { name: 'Insert rule' }).click();

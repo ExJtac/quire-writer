@@ -94,6 +94,18 @@ export function documentCaretHasFocus(engine: SuperDoc): boolean {
   return Boolean(editor?.state.selection.empty && editor.view?.hasFocus());
 }
 
+export function handleSequenceFieldInput(engine: SuperDoc, event: InputEvent): void {
+  if (event.defaultPrevented || !event.cancelable || event.isComposing || event.inputType !== 'insertText' || !event.data) return;
+  const editor = presentationFor(engine)?.getActiveEditor();
+  const view = editor?.view;
+  if (!editor || !view?.editable || event.target !== view.dom) return;
+  const selection = view.state.selection;
+  if (!selection.empty || selection.$from.nodeBefore?.type.name !== 'sequenceField') return;
+  // WebKit can insert native text inside the read-only field's DOM when the
+  // caret is directly after it. Apply the input at the editor's document caret.
+  if (editor.commands.insertContent(event.data, { asText: true, applyInputRules: true })) event.preventDefault();
+}
+
 export function insertSectionBreak(engine: SuperDoc): void {
   const presentation = presentationFor(engine);
   const story = presentation?.getActiveStoryLocator();

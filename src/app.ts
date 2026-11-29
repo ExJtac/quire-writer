@@ -9,7 +9,7 @@ import {
   styledDocument, wordFormats, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
-import { documentCaretHasFocus, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
+import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
   type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
@@ -1022,6 +1022,9 @@ document.addEventListener('click', (event) => {
     if (!menu.contains(event.target as Node)) menu.open = false;
   }
 });
+document.addEventListener('beforeinput', (event) => {
+  if (current) handleSequenceFieldInput(current.view.engine, event);
+}, true);
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     const menu = document.querySelector<HTMLDetailsElement>('.file-menu[open]');
