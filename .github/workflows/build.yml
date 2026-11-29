@@ -58,11 +58,11 @@ jobs:
       - if: runner.os != 'Linux'
         run: npx playwright install ${{ matrix.browsers }}
       - run: npm test -- ${{ matrix.projects }}
-      - name: Verify DOCX packages with REA
+      - name: Verify Word packages with REA
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          mapfile -d '' docs < <(find test-results -type f \( -name '*.docx' -o -name '*.docm' \) -print0)
+          mapfile -d '' docs < <(find test-results -type f \( -name '*.docx' -o -name '*.docm' -o -name '*.dotx' -o -name '*.dotm' \) -print0)
           npm exec --yes --package=rea-agents@6.10.1 -- npm run test:rea -- "${docs[@]}"
       - run: npm run desktop:install
       - run: npm run package

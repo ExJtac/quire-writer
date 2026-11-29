@@ -4,15 +4,22 @@ import './print';
 import { attachmentMarkup, bindAttachments } from './attachment-controls';
 import { packageAttachments } from './attachment-package';
 import { readAttachmentFiles, type Attachment } from './attachments';
-import { archiveName, DOCX, documentName, downloadName, loadWordFile, starterDocument, styledDocument } from './docx';
+import {
+  archiveName, DOCX, documentName, downloadName, importedDocumentName, loadWordFile, saveWordTemplate, starterDocument,
+  styledDocument, wordFormats, type MacroFormat, type WordFormat,
+} from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
 import { insertMergeField, insertRunningPageField, insertSectionBreak, loadEditor, type DocumentMode, type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
 import { mergeDocuments } from './mail-merge';
 import { bindMailMerge, mailMergeMarkup } from './mail-merge-controls';
-import { openMacroDocument, saveMacroDocument, type VbaProject } from './macro-word';
-import { listVersions, readDraft, readDrafts, readVersion, saveVersion, writeDraft, type DraftSummary, type LoadedAttachmentBytes, type SavedDocument } from './storage';
+import { openMacroDocument, saveMacroDocument } from './macro-word';
+import {
+  listPersonalTemplates, listVersions, readDraft, readDrafts, readPersonalTemplate, readVersion, removePersonalTemplate,
+  savePersonalTemplate, saveVersion, writeDraft, type DraftExtras, type DraftSummary, type LoadedAttachmentBytes,
+  type SavedDocument,
+} from './storage';
 import { bindTemplates, templateMarkup } from './template-controls';
 import { bindVbaInspector, vbaMarkup } from './vba-controls';
 
@@ -21,6 +28,8 @@ declare global {
     quireDesktop?: {
       saveDocx: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       saveDocm: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
+      saveDotx: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
+      saveDotm: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       saveLegacyDoc: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       importLegacyDoc: (bytes: ArrayBuffer) => Promise<ArrayBuffer>;
       saveZip: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
@@ -48,6 +57,9 @@ app.innerHTML = `
           <button data-action="open"><i data-lucide="folder-open"></i>Open Word file…</button>
           <button data-action="download"><i data-lucide="download"></i>Save DOCX as…</button>
           <button data-action="save-macro" id="save-macro-action" hidden>Save DOCM with VBA…</button>
+          <button data-action="save-template">Save Word template (.dotx)…</button>
+          <button data-action="save-macro-template" id="save-macro-template-action" hidden>Save Word template with VBA (.dotm)…</button>
+          <button data-action="keep-template">Add to My templates</button>
           <button data-action="inspect-vba" id="inspect-vba-action" hidden>Inspect VBA project…</button>
           ${window.quireDesktop ? '<button data-action="save-legacy">Save Word 97–2003 (.doc)…</button>' : ''}
           <button data-action="duplicate"><i data-lucide="file-text"></i>Duplicate local draft</button>
@@ -58,7 +70,7 @@ app.innerHTML = `
         </div>
       </details>
       <button class="primary" data-action="download" aria-label="Save DOCX" disabled><i data-lucide="download"></i><span>Save DOCX</span></button>
-      <input id="file-input" type="file" accept=".docx,.docm,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-word.document.macroEnabled.12${window.quireDesktop ? ',.doc,application/msword' : ''}" hidden>
+      <input id="file-input" type="file" accept="${Object.entries(wordFormats).flatMap(([extension, format]) => ['.' + extension, format.mime]).join(',')}${window.quireDesktop ? ',.doc,application/msword' : ''}" hidden>
     </div>
   </header>
   <section class="tools" aria-label="Editing controls">
@@ -206,6 +218,19 @@ const openVbaInspector = bindVbaInspector(vbaDialog, (name, file) => saveFile(na
 const templateDialog = element<HTMLDialogElement>('template-dialog');
 const showTemplates = bindTemplates(templateDialog, (template) => {
   void work(async () => openDocument(unsavedDocument(await styledDocument(template.blocks, template.palette), template.name)));
+}, {
+  list: listPersonalTemplates,
+  use(id) {
+    void work(async () => {
+      const template = await readPersonalTemplate(id);
+      if (!template) throw new Error('This template was removed from My templates.');
+      await openDocument({
+        ...unsavedDocument(template.file, template.name, { attachments: template.attachments }),
+        attachmentBytes: template.attachmentBytes,
+      });
+    });
+  },
+  remove: removePersonalTemplate,
 });
 
 const annotationLabels = {
@@ -342,7 +367,8 @@ async function flush(session: Session): Promise<void> {
         ? session.file
         : await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
       const draft = { id: session.id, name, revision: session.revision + 1, modified: Date.now() };
-      await writeDraft({ ...draft, file, macros: session.macros, attachments }, session.revision, attachmentBytes);
+      await writeDraft({ ...draft, file, macros: session.macros, macroFormat: session.macroFormat, attachments },
+        session.revision, attachmentBytes);
       session.file = file;
       session.serializedEdits = edits;
       session.revision = draft.revision;
@@ -442,7 +468,12 @@ async function openDocument(
   canvas.scrollLeft = 0;
   modeInput.value = 'editing';
   nameInput.value = session.name;
-  element('save-macro-action').hidden = !session.macros;
+  const saveMacro = element('save-macro-action');
+  saveMacro.hidden = !session.macros && session.macroFormat !== 'docm';
+  saveMacro.textContent = session.macros ? 'Save DOCM with VBA…' : 'Save DOCM…';
+  const saveMacroTemplate = element('save-macro-template-action');
+  saveMacroTemplate.hidden = !session.macros && session.macroFormat !== 'dotm';
+  saveMacroTemplate.textContent = session.macros ? 'Save Word template with VBA (.dotm)…' : 'Save macro-enabled Word template (.dotm)…';
   element('inspect-vba-action').hidden = !session.macros;
   element('coauthor-menu').textContent = session.room ? 'Shared document…' : 'Share and coauthor…';
   document.title = `${session.name} · Quire Writer`;
@@ -456,8 +487,8 @@ async function openDocument(
   if (!draft.revision) void flush(session).catch(() => {});
 }
 
-function unsavedDocument(file: Blob, name: string, macros?: VbaProject, attachments?: Attachment[]): SavedDocument {
-  return { id: crypto.randomUUID(), name, file, macros, attachments, revision: 0, modified: Date.now() };
+function unsavedDocument(file: Blob, name: string, extras: DraftExtras = {}): SavedDocument {
+  return { ...extras, id: crypto.randomUUID(), name, file, revision: 0, modified: Date.now() };
 }
 
 async function work(action: () => Promise<void>): Promise<void> {
@@ -485,24 +516,41 @@ async function saveLegacyCopy(): Promise<void> {
   const session = current;
   if (!session || !window.quireDesktop) return;
   const attachments = session.room ? await session.room.attachments.snapshot() : session.attachments;
-  if (attachments?.length) throw new Error('Save as DOCX or DOCM to keep this document’s attachments.');
+  if (attachments?.length) throw new Error('Save in a modern Word format to keep this document’s attachments.');
   const filename = archiveName(nameInput.value, '.doc');
   const blob = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
   if (await window.quireDesktop.saveLegacyDoc(filename, await blob.arrayBuffer())) tell(`Saved ${filename}`);
 }
 
-async function saveMacroCopy(): Promise<void> {
+async function saveMacroCopy(format: MacroFormat): Promise<void> {
   const session = current;
-  if (!session?.macros) return;
-  const filename = archiveName(nameInput.value, '.docm');
+  if (!session || (!session.macros && session.macroFormat !== format)) return;
+  const filename = archiveName(nameInput.value, `.${format}`);
   const blob = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
-  await saveFile(filename, await withAttachments(session, await saveMacroDocument(blob, session.macros)), 'docm');
+  await saveFile(filename, await withAttachments(session, await saveMacroDocument(blob, format, session.macros)), format);
 }
 
-async function saveFile(filename: string, blob: Blob, kind: 'docx' | 'docm' | 'zip' | 'attachment'): Promise<boolean> {
+async function saveTemplateCopy(): Promise<void> {
+  const session = current;
+  if (!session) return;
+  const file = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
+  const template = await saveWordTemplate(file);
+  await saveFile(archiveName(nameInput.value, '.dotx'), await withAttachments(session, template), 'dotx');
+}
+
+async function keepPersonalTemplate(): Promise<void> {
+  const session = current;
+  if (!session) return;
+  const file = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
+  const { attachments, attachmentBytes } = await snapshotAttachments(session);
+  await savePersonalTemplate({ id: crypto.randomUUID(), name: session.name, file, attachments, modified: Date.now() }, attachmentBytes);
+  tell(`Added “${session.name}” to My templates.${session.macros ? ' VBA stays with this draft.' : ''}`);
+}
+
+async function saveFile(filename: string, blob: Blob, kind: WordFormat | 'zip' | 'attachment'): Promise<boolean> {
   if (window.quireDesktop) {
-    const { saveDocx, saveDocm, saveZip, saveAttachment } = window.quireDesktop;
-    const save = { docx: saveDocx, docm: saveDocm, zip: saveZip, attachment: saveAttachment }[kind];
+    const { saveDocx, saveDocm, saveDotx, saveDotm, saveZip, saveAttachment } = window.quireDesktop;
+    const save = { docx: saveDocx, docm: saveDocm, dotx: saveDotx, dotm: saveDotm, zip: saveZip, attachment: saveAttachment }[kind];
     const saved = await save(filename, await blob.arrayBuffer());
     if (saved) tell(`Saved ${filename}`);
     return saved;
@@ -634,14 +682,15 @@ async function duplicateDraft(): Promise<void> {
   if (session.room) {
     const snapshot = await snapshotAttachments(session);
     await openDocument({
-      ...unsavedDocument(file, session.name + ' copy', session.macros),
+      ...unsavedDocument(file, session.name + ' copy', { macros: session.macros, macroFormat: session.macroFormat }),
       ...snapshot,
     });
     return;
   }
   await lastWrite.catch(() => {});
   const next = { id: crypto.randomUUID(), name: `${session.name} copy`, revision: 1, modified: Date.now() };
-  await writeDraft({ ...next, file, macros: session.macros, attachments: session.attachments }, 0, session.attachmentBytes);
+  await writeDraft({ ...next, file, macros: session.macros, macroFormat: session.macroFormat, attachments: session.attachments },
+    0, session.attachmentBytes);
   session.id = next.id;
   mailMerge.reset();
   session.name = next.name;
@@ -720,6 +769,7 @@ async function keepVersion(): Promise<void> {
     name: session.name,
     file: session.file,
     macros: session.macros,
+    macroFormat: session.macroFormat,
     attachments: snapshot.attachments,
     modified: Date.now(),
   }, snapshot.attachmentBytes);
@@ -749,7 +799,8 @@ async function showHistory(): Promise<void> {
       void work(async () => {
         const stored = await readVersion(version.id);
         if (stored) await openDocument({
-          ...unsavedDocument(stored.file, `${stored.name} version`, stored.macros, stored.attachments),
+          ...unsavedDocument(stored.file, `${stored.name} version`,
+            { macros: stored.macros, macroFormat: stored.macroFormat, attachments: stored.attachments }),
           attachmentBytes: stored.attachmentBytes,
         });
       });
@@ -809,7 +860,16 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       void work(saveLegacyCopy);
       break;
     case 'save-macro':
-      void work(saveMacroCopy);
+      void work(() => saveMacroCopy('docm'));
+      break;
+    case 'save-template':
+      void work(saveTemplateCopy);
+      break;
+    case 'save-macro-template':
+      void work(() => saveMacroCopy('dotm'));
+      break;
+    case 'keep-template':
+      void work(keepPersonalTemplate);
       break;
     case 'inspect-vba':
       if (current?.macros) void openVbaInspector(current.macros);
@@ -1002,17 +1062,18 @@ fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   fileInput.value = '';
   if (file) void work(async () => {
-    const imported = /\.docm$/i.test(file.name)
-      ? await openMacroDocument(file)
-      : { ...await loadWordFile(file, window.quireDesktop?.importLegacyDoc), macros: undefined };
-    const legacy = /\.doc$/i.test(file.name);
+    const format = file.name.split('.').pop()?.toLowerCase();
+    const imported = format === 'docm' || format === 'dotm'
+      ? await openMacroDocument(file, format)
+      : { ...await loadWordFile(file, window.quireDesktop?.importLegacyDoc), macros: undefined, macroFormat: undefined };
     const attachments = imported.payloads.map(({ attachment }) => attachment);
     await openDocument({
-      ...unsavedDocument(imported.file, documentName(file.name.replace(/\.docm?$/i, '')), imported.macros, attachments),
+      ...unsavedDocument(imported.file, importedDocumentName(file.name),
+        { macros: imported.macros, macroFormat: imported.macroFormat, attachments }),
       attachmentBytes: new Map(imported.payloads.map(({ attachment, bytes }) => [attachment.digest, bytes])),
     });
-    if (legacy) tell('Imported the .doc file as a DOCX draft.');
-    if (imported.macros) tell('Opened the DOCM and retained its VBA project.');
+    if (format === 'doc') tell('Imported the .doc file as a DOCX draft.');
+    if (imported.macros && imported.macroFormat) tell(`Opened the ${imported.macroFormat.toUpperCase()} and retained its VBA project.`);
   });
 });
 modeInput.addEventListener('change', () => current?.view.engine.setDocumentMode(modeInput.value as DocumentMode));

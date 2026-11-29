@@ -103,6 +103,6 @@ self.addEventListener('message', ({ data }: MessageEvent<ArrayBuffer>) => {
   } catch (error) {
     const detail = error instanceof Error ? error.message : '';
     self.postMessage({ error: detail.startsWith('The VBA') || detail.startsWith('VBA code page') ? detail
-      : 'The VBA project could not be read. Its original bytes are still available in DOCM exports.' } satisfies VbaResponse);
+      : 'The VBA project could not be read. Its original bytes are still available in macro-enabled Word exports.' } satisfies VbaResponse);
   }
 });

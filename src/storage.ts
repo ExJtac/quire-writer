@@ -1,5 +1,6 @@
 import type { VbaProject } from './macro-word';
 import type { Attachment } from './attachments';
+import type { MacroFormat } from './docx';
 
 export type DraftSummary = {
   id: string;
@@ -8,7 +9,7 @@ export type DraftSummary = {
   modified: number;
 };
 
-type DraftExtras = { macros?: VbaProject; attachments?: Attachment[] };
+export type DraftExtras = { macros?: VbaProject; macroFormat?: MacroFormat; attachments?: Attachment[] };
 export type SavedDocument = DraftSummary & DraftExtras & { file: Blob };
 export type LoadedAttachmentBytes = { attachmentBytes: Map<string, ArrayBuffer> };
 
@@ -21,6 +22,9 @@ export type VersionSummary = {
 
 export type DocumentVersion = VersionSummary & DraftExtras & { file: Blob };
 
+export type TemplateSummary = { id: string; name: string; modified: number };
+export type SavedTemplate = TemplateSummary & { file: Blob; attachments?: Attachment[] };
+
 export class DraftConflict extends Error {
   constructor() {
     super('This document changed in another tab. Download your copy before switching documents.');
@@ -28,9 +32,9 @@ export class DraftConflict extends Error {
 }
 
 type StoredFile = { file: Blob | ArrayBuffer; mimeType?: string };
-type StoreName = 'documents' | 'versions';
+type SnapshotStore = 'versions' | 'templates';
+type StoreName = 'documents' | SnapshotStore;
 type StoredDraft = DraftSummary & DraftExtras & StoredFile;
-type StoredVersion = VersionSummary & DraftExtras & StoredFile;
 type StoredAttachment = { digest: string; bytes: ArrayBuffer; references: number };
 
 function restoreFile({ file, mimeType }: StoredFile): Blob {
@@ -46,7 +50,7 @@ let connection: Promise<IDBDatabase> | undefined;
 
 function database(): Promise<IDBDatabase> {
   return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('quire-writer', 4);
+    const request = indexedDB.open('quire-writer', 5);
     request.onupgradeneeded = ({ oldVersion }) => {
       const db = request.result;
       if (oldVersion < 1) db.createObjectStore('documents', { keyPath: 'id' });
@@ -59,6 +63,10 @@ function database(): Promise<IDBDatabase> {
           .createIndex('versionHeaders', ['documentId', 'modified', 'id', 'name']);
       }
       if (oldVersion < 4) db.createObjectStore('attachmentBytes', { keyPath: 'digest' });
+      if (oldVersion < 5) {
+        db.createObjectStore('templates', { keyPath: 'id' })
+          .createIndex('templateHeaders', ['modified', 'id', 'name']);
+      }
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -208,18 +216,54 @@ export function readVersion(id: string): Promise<(DocumentVersion & LoadedAttach
   return readRecord<VersionSummary & DraftExtras>('versions', id);
 }
 
-export async function saveVersion(version: DocumentVersion, newBytes?: ReadonlyMap<string, ArrayBuffer>): Promise<void> {
-  const record: StoredVersion = { ...version, ...await storeFile(version.file) };
+export function saveVersion(version: DocumentVersion, newBytes?: ReadonlyMap<string, ArrayBuffer>): Promise<void> {
+  return addSnapshot('versions', version, newBytes);
+}
+
+export async function listPersonalTemplates(): Promise<TemplateSummary[]> {
+  const keys = await readHeaders<[number, string, string]>('templates', 'templateHeaders');
+  return keys.map(([modified, id, name]) => ({ id, name, modified }));
+}
+
+export function readPersonalTemplate(id: string): Promise<(SavedTemplate & LoadedAttachmentBytes) | undefined> {
+  return readRecord<TemplateSummary & Pick<SavedTemplate, 'attachments'>>('templates', id);
+}
+
+export function savePersonalTemplate(template: SavedTemplate, newBytes?: ReadonlyMap<string, ArrayBuffer>): Promise<void> {
+  return addSnapshot('templates', template, newBytes);
+}
+
+async function addSnapshot(
+  store: SnapshotStore, snapshot: DocumentVersion | SavedTemplate, newBytes?: ReadonlyMap<string, ArrayBuffer>,
+): Promise<void> {
+  const record = { ...snapshot, ...await storeFile(snapshot.file) };
   const db = await database();
   return new Promise((resolve, reject) => {
-    const transaction = db.transaction(['versions', 'attachmentBytes'], 'readwrite');
+    const transaction = db.transaction([store, 'attachmentBytes'], 'readwrite');
     let failure: Error | undefined;
-    changeAttachmentReferences(transaction.objectStore('attachmentBytes'), [], version.attachments ?? [], newBytes, () => {
+    changeAttachmentReferences(transaction.objectStore('attachmentBytes'), [], snapshot.attachments ?? [], newBytes, () => {
       failure = new Error('An attachment is missing from local storage.');
       transaction.abort();
     });
-    transaction.objectStore('versions').add(record);
+    transaction.objectStore(store).add(record);
     transaction.oncomplete = () => resolve();
     transaction.onabort = () => reject(failure ?? transaction.error);
+  });
+}
+
+export async function removePersonalTemplate(id: string): Promise<void> {
+  const db = await database();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(['templates', 'attachmentBytes'], 'readwrite');
+    const templates = transaction.objectStore('templates');
+    const request = templates.get(id) as IDBRequest<Pick<SavedTemplate, 'attachments'> | undefined>;
+    request.onsuccess = () => {
+      if (!request.result) return;
+      changeAttachmentReferences(transaction.objectStore('attachmentBytes'), request.result.attachments ?? [], [],
+        undefined, () => transaction.abort());
+      templates.delete(id);
+    };
+    transaction.oncomplete = () => resolve();
+    transaction.onabort = () => reject(transaction.error);
   });
 }

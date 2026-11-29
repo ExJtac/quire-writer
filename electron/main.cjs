@@ -32,6 +32,8 @@ function authorized(event) {
 const documentFile = { extension: 'docx', description: 'Word document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.docx$/i };
 const legacyFile = { extension: 'doc', description: 'Word 97–2003 document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.doc$/i };
 const macroFile = { extension: 'docm', description: 'Macro-enabled Word document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.docm$/i };
+const templateFile = { extension: 'dotx', description: 'Word template', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.dotx$/i };
+const macroTemplateFile = { extension: 'dotm', description: 'Macro-enabled Word template', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.dotm$/i };
 const archiveFile = { extension: 'zip', description: 'ZIP archive', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.zip$/i };
 const attachmentFile = {
   description: 'attachment',
@@ -105,6 +107,8 @@ app.whenReady().then(() => {
   protocol.handle('quire', allowAppResource);
   ipcMain.handle('quire:save-docx', (event, name, bytes) => saveFile(event, name, bytes, documentFile));
   ipcMain.handle('quire:save-docm', (event, name, bytes) => saveFile(event, name, bytes, macroFile));
+  ipcMain.handle('quire:save-dotx', (event, name, bytes) => saveFile(event, name, bytes, templateFile));
+  ipcMain.handle('quire:save-dotm', (event, name, bytes) => saveFile(event, name, bytes, macroTemplateFile));
   ipcMain.handle('quire:save-doc', (event, name, bytes) =>
     saveFile(event, name, bytes, legacyFile, (source) => convertLegacyWord(source, 'docx')));
   ipcMain.handle('quire:import-doc', (event, bytes) => {

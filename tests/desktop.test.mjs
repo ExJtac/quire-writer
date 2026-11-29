@@ -207,7 +207,7 @@ test('desktop opens an Excel named range and saves the personalized DOCX', { tim
   }
 });
 
-test('desktop inspects VBA and saves the project and source through native dialogs', { timeout: 60_000 }, async () => {
+test('desktop inspects VBA and saves Word documents, templates, and source through native dialogs', { timeout: 60_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-vba-'));
   let application;
   try {
@@ -254,6 +254,34 @@ test('desktop inspects VBA and saves the project and source through native dialo
     assert.ok((await saved.file(fixture.path).async('nodebuffer')).equals(fixture.project));
     assert.ok((await saved.file(fixture.relationships).async('nodebuffer')).equals(fixture.projectRels));
     for (const [path, bytes] of fixture.linked) assert.ok((await saved.file(path).async('nodebuffer')).equals(bytes), path);
+
+    const templateFormats = [
+      { extension: 'dotm', action: 'Save Word template with VBA (.dotm)…',
+        mainType: 'application/vnd.ms-word.template.macroEnabledTemplate.main+xml' },
+      { extension: 'dotx', action: 'Save Word template (.dotx)…',
+        mainType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml' },
+    ];
+    for (const { extension, action, mainType } of templateFormats) {
+      const templatePath = join(temp, `Native template.${extension}`);
+      await application.evaluate(({ dialog }, { filePath, suffix }) => {
+        dialog.showSaveDialog = async (_owner, options) => {
+          if (options.filters[0].extensions[0] !== suffix || !options.defaultPath.endsWith('Desktop VBA.' + suffix)) {
+            throw new Error('Expected the Word template save dialog.');
+          }
+          return { filePath, canceled: false };
+        };
+      }, { filePath: templatePath, suffix: extension });
+      await page.locator('#file-menu summary').click();
+      await page.getByRole('button', { name: action, exact: true }).click();
+      await expect(page.locator('#notice')).toHaveText(`Saved Desktop VBA.${extension}`);
+      const template = await JSZip.loadAsync(await readFile(templatePath));
+      assert.ok((await template.file('[Content_Types].xml').async('string')).includes(mainType));
+      if (extension === 'dotm') assert.ok((await template.file(fixture.path).async('nodebuffer')).equals(fixture.project));
+      else assert.equal(template.file(fixture.path), null);
+    }
+    await page.locator('#file-input').setInputFiles(join(temp, 'Native template.dotx'));
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Native template');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

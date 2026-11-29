@@ -1,16 +1,13 @@
 import JSZip from 'jszip';
 import { takePackageAttachments } from './attachment-package';
-import { DOCX, mainType, type OpenedWord, validateDocx } from './docx';
+import { setWordFormat, validateWordBody, vbaProjectRelationship, writeWordPackage, type MacroFormat, type OpenedWord } from './docx';
 import {
-  addRelationship, contentNamespace, documentPath, manifestPath, overrides, parsePart, readManifest, readRelationships,
+  addRelationship, contentNamespace, documentPath, overrides, parsePart, readManifest, readRelationships,
   relationshipNamespace, relationshipPath, setContentType, targetPath, writeXml,
 } from './package-xml';
 
-export const DOCM = 'application/vnd.ms-word.document.macroEnabled.12';
-const macroMain = 'application/vnd.ms-word.document.macroEnabled.main+xml';
 const projectType = 'application/vnd.ms-office.vbaProject';
 const supplementalType = 'application/vnd.ms-word.vbaData+xml';
-const projectRelationship = 'http://schemas.microsoft.com/office/2006/relationships/vbaProject';
 const supplementalRelationship = 'http://schemas.microsoft.com/office/2006/relationships/wordVbaData';
 const supplementalNamespace = 'http://schemas.microsoft.com/office/word/2006/wordml';
 const projectPath = 'word/vbaProject.bin';
@@ -111,15 +108,15 @@ function removeUnusedVbaTypes(zip: JSZip, manifest: Document, contentType: (path
   }
 }
 
-export async function openMacroDocument(file: File): Promise<OpenedWord & { macros?: VbaProject }> {
+export async function openMacroDocument(file: File, format: MacroFormat): Promise<OpenedWord & { macros?: VbaProject; macroFormat: MacroFormat }> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer()).catch(() => {
-    throw new Error('The file is not a readable DOCM package.');
+    throw new Error(`The file is not a readable ${format.toUpperCase()} package.`);
   });
   const manifest = await readManifest(zip);
+  await validateWordBody(zip, manifest, format);
   const contentType = contentTypes(manifest);
-  if (contentType(documentPath) !== macroMain) throw new Error('Choose a macro-enabled Word document (.docm).');
   const relationships = await readRelationships(zip, documentPath);
-  const links = [...relationships.documentElement.children].filter((part) => part.getAttribute('Type') === projectRelationship);
+  const links = [...relationships.documentElement.children].filter((part) => part.getAttribute('Type') === vbaProjectRelationship);
   if (links.length > 1) throw new Error('The document contains more than one VBA project.');
 
   let macros: VbaProject | undefined;
@@ -138,20 +135,21 @@ export async function openMacroDocument(file: File): Promise<OpenedWord & { macr
   }
   removeUnusedVbaTypes(zip, manifest, contentType);
 
-  setContentType(manifest, documentPath, mainType);
-  writeXml(zip, manifestPath, manifest);
+  setWordFormat(zip, manifest, 'docx');
   writeXml(zip, relationshipPath(documentPath), relationships);
-  await validateDocx(zip);
   const payloads = await takePackageAttachments(zip);
-  const editable = await zip.generateAsync({ type: 'blob', mimeType: DOCX, compression: 'DEFLATE' });
-  return { file: editable, macros, payloads };
+  return { file: await writeWordPackage(zip, 'docx'), macros, macroFormat: format, payloads };
 }
 
-export async function saveMacroDocument(file: Blob, macros: VbaProject): Promise<Blob> {
+export async function saveMacroDocument(file: Blob, format: MacroFormat, macros?: VbaProject): Promise<Blob> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const manifest = await readManifest(zip);
+  await validateWordBody(zip, manifest, 'docx');
+  if (!macros) {
+    setWordFormat(zip, manifest, format);
+    return writeWordPackage(zip, format);
+  }
   const mainRels = await readRelationships(zip, documentPath);
-  setContentType(manifest, documentPath, macroMain);
   const bundle = macros.bundle;
   const path = bundle?.path ?? projectPath;
   const vbaParts = [path, relationshipPath(path), ...(bundle?.parts.map((part) => part.path) ??
@@ -161,7 +159,7 @@ export async function saveMacroDocument(file: Blob, macros: VbaProject): Promise
   }
   setContentType(manifest, encodePartPath(path), projectType);
   zip.file(path, macros.project);
-  addRelationship(mainRels, projectRelationship, bundle?.target ?? 'vbaProject.bin');
+  addRelationship(mainRels, vbaProjectRelationship, bundle?.target ?? 'vbaProject.bin');
   if (bundle) {
     if (bundle.relationships) zip.file(relationshipPath(path), bundle.relationships);
     for (const part of bundle.parts) {
@@ -175,7 +173,7 @@ export async function saveMacroDocument(file: Blob, macros: VbaProject): Promise
     addRelationship(projectRels, supplementalRelationship, 'vbaData.xml');
     writeXml(zip, relationshipPath(projectPath), projectRels);
   }
-  writeXml(zip, manifestPath, manifest);
+  setWordFormat(zip, manifest, format);
   writeXml(zip, relationshipPath(documentPath), mainRels);
-  return zip.generateAsync({ type: 'blob', mimeType: DOCM, compression: 'DEFLATE' });
+  return writeWordPackage(zip, format);
 }

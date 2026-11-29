@@ -2,78 +2,118 @@ import JSZip from 'jszip';
 import { DOCX } from 'superdoc';
 import { takePackageAttachments } from './attachment-package';
 import type { AttachmentPayload } from './attachments';
-import { contentNamespace, relationshipNamespace } from './package-xml';
+import {
+  contentNamespace, documentPath, manifestPath, overrides, parsePart, readManifest, readRelationships, relationshipNamespace,
+  setContentType, targetPath, writeXml,
+} from './package-xml';
 
 export { DOCX };
 export { contentNamespace, relationshipNamespace } from './package-xml';
 
 export const wordNamespace = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-export const mainType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
+const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
+const macroMime = 'application/vnd.ms-word.';
+export const wordFormats = {
+  docx: { mime: DOCX, mainType: wordMime + 'document.main+xml' },
+  dotx: { mime: wordMime + 'template', mainType: wordMime + 'template.main+xml' },
+  docm: { mime: macroMime + 'document.macroEnabled.12', mainType: macroMime + 'document.macroEnabled.main+xml' },
+  dotm: { mime: macroMime + 'template.macroEnabled.12', mainType: macroMime + 'template.macroEnabledTemplate.main+xml' },
+} as const;
+export type WordFormat = keyof typeof wordFormats;
+export type MacroFormat = 'docm' | 'dotm';
+export const vbaProjectRelationship = 'http://schemas.microsoft.com/office/2006/relationships/vbaProject';
+const officeDocumentRelationship = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
+const mainType = wordFormats.docx.mainType;
 const xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 
 export function documentName(value: string): string {
   return value.trim().replace(/\.docx$/i, '').trim() || 'Untitled document';
 }
 
+export function importedDocumentName(filename: string): string {
+  return documentName(filename.replace(/\.(?:doc[xm]?|dot[xm])$/i, '')).slice(0, 140);
+}
+
 export type OpenedWord = { file: Blob; payloads: AttachmentPayload[] };
 
 export async function loadWordFile(file: File, importLegacy?: (bytes: ArrayBuffer) => Promise<ArrayBuffer>): Promise<OpenedWord> {
-  if (!/\.doc$/i.test(file.name)) return loadDocx(file);
+  if (/\.dotx$/i.test(file.name)) return loadPlainWord(file, 'dotx');
+  if (/\.docx$/i.test(file.name)) return loadPlainWord(file, 'docx');
+  if (!/\.doc$/i.test(file.name)) throw new Error('Choose a supported Word document or template.');
   if (!importLegacy) throw new Error('Open .doc files in Quire Writer desktop with LibreOffice installed.');
   if (file.size > 128 * 1024 * 1024) throw new Error('Choose a Word 97–2003 .doc file of 128 MB or less.');
   const bytes = await importLegacy(await file.arrayBuffer());
-  return loadDocx(new File([bytes], file.name + 'x', { type: DOCX }));
+  return loadPlainWord(new Blob([bytes], { type: DOCX }), 'docx');
 }
 
 export function downloadName(value: string): string {
   return archiveName(value, '.docx');
 }
 
-export function archiveName(value: string, extension: '.docx' | '.docm' | '.doc' | '.zip'): string {
+export function archiveName(value: string, extension: `.${WordFormat | 'doc' | 'zip'}`): string {
   const name = documentName(value).replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').replace(/[. ]+$/, '');
   return (name || 'Untitled document').slice(0, 140) + extension;
 }
 
-export async function validateDocx(zip: JSZip): Promise<void> {
-  const types = zip.file('[Content_Types].xml');
-  const relationships = zip.file('_rels/.rels');
-  const document = zip.file('word/document.xml');
-  if (!types || !relationships || !document) {
-    throw new Error('The file is missing required Word document parts.');
+export async function validateWordBody(zip: JSZip, manifest: Document, format: WordFormat): Promise<void> {
+  const mainParts = overrides(manifest).filter((part) => part.getAttribute('PartName') === '/' + documentPath);
+  if (mainParts.length !== 1 || mainParts[0].getAttribute('ContentType') !== wordFormats[format].mainType) {
+    throw new Error(`The package does not contain a supported ${format.toUpperCase()} main document.`);
   }
-  const parser = new DOMParser();
-  const manifest = parser.parseFromString(await types.async('string'), 'application/xml');
-  const hasWordBody = [...manifest.getElementsByTagNameNS(contentNamespace, 'Override')]
-    .some((part) => part.getAttribute('PartName') === '/word/document.xml' && part.getAttribute('ContentType') === mainType);
-  if (!hasWordBody) throw new Error('This file does not contain a supported DOCX document.');
-
-  const packageRoot = parser.parseFromString(await relationships.async('string'), 'application/xml');
-  const mainRelationship = [...packageRoot.getElementsByTagNameNS(relationshipNamespace, 'Relationship')]
-    .find((part) => part.getAttribute('Type') === 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument');
-  const mainTarget = mainRelationship?.getAttribute('Target')?.replace(/^\.?\//, '');
-  if (mainRelationship?.getAttribute('TargetMode') === 'External' || mainTarget !== 'word/document.xml') {
-    throw new Error('The DOCX package does not point to its main document.');
+  const root = await readRelationships(zip, '');
+  const links = [...root.getElementsByTagNameNS(relationshipNamespace, 'Relationship')]
+    .filter((part) => part.getAttribute('Type') === officeDocumentRelationship);
+  if (links.length !== 1 || targetPath(links[0], '') !== documentPath) {
+    throw new Error('The Word package does not point to its main document.');
   }
-  const body = parser.parseFromString(await document.async('string'), 'application/xml');
-  if (body.documentElement.namespaceURI !== wordNamespace || body.documentElement.localName !== 'document' ||
-      body.getElementsByTagNameNS(wordNamespace, 'body').length !== 1) {
+  const body = parsePart(await zip.file(documentPath)?.async('string') ?? '', wordNamespace, 'document');
+  if (body.getElementsByTagNameNS(wordNamespace, 'body').length !== 1) {
     throw new Error('The main document contains invalid WordprocessingML.');
   }
 }
 
-async function loadDocx(file: File): Promise<OpenedWord> {
-  if (!/\.docx$/i.test(file.name)) throw new Error('Choose a Word document with a .docx extension.');
+async function assertPlainWordPackage(zip: JSZip, manifest: Document): Promise<void> {
+  const hasVbaTypes = [...manifest.documentElement.children].some((entry) =>
+    /^(?:application\/vnd\.ms-office\.vbaProject\w*|application\/vnd\.ms-word\.vbaData\+xml)$/i.test(entry.getAttribute('ContentType') ?? ''));
+  const relationships = await readRelationships(zip, documentPath);
+  const hasProject = [...relationships.getElementsByTagNameNS(relationshipNamespace, 'Relationship')]
+    .some((part) => part.getAttribute('Type') === vbaProjectRelationship);
+  if (hasVbaTypes || hasProject) throw new Error('The macro-free Word package contains VBA parts.');
+}
+
+export function setWordFormat(zip: JSZip, manifest: Document, format: WordFormat): void {
+  setContentType(manifest, documentPath, wordFormats[format].mainType);
+  writeXml(zip, manifestPath, manifest);
+}
+
+export function writeWordPackage(zip: JSZip, format: WordFormat): Promise<Blob> {
+  return zip.generateAsync({ type: 'blob', mimeType: wordFormats[format].mime, compression: 'DEFLATE' });
+}
+
+async function loadPlainWord(file: Blob, format: 'docx' | 'dotx'): Promise<OpenedWord> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer()).catch(() => {
-    throw new Error('The file is not a readable DOCX package.');
+    throw new Error(`The file is not a readable ${format.toUpperCase()} package.`);
   });
   // Validate and remove Quire's attachment parts before mounting the editor.
   // They belong to the draft and must not go through SuperDoc autosave.
-  await validateDocx(zip);
+  const manifest = await readManifest(zip);
+  await validateWordBody(zip, manifest, format);
+  await assertPlainWordPackage(zip, manifest);
+  if (format === 'dotx') setWordFormat(zip, manifest, 'docx');
   const payloads = await takePackageAttachments(zip);
-  const editable = payloads.length
-    ? await zip.generateAsync({ type: 'blob', mimeType: DOCX, compression: 'DEFLATE' })
+  const editable = format === 'dotx' || payloads.length
+    ? await writeWordPackage(zip, 'docx')
     : file.slice(0, file.size, DOCX);
   return { file: editable, payloads };
+}
+
+export async function saveWordTemplate(file: Blob): Promise<Blob> {
+  const zip = await JSZip.loadAsync(await file.arrayBuffer());
+  const manifest = await readManifest(zip);
+  await validateWordBody(zip, manifest, 'docx');
+  await assertPlainWordPackage(zip, manifest);
+  setWordFormat(zip, manifest, 'dotx');
+  return writeWordPackage(zip, 'dotx');
 }
 
 type ParagraphStyle = 'Title' | 'Subtitle' | 'Heading1' | 'Normal' | 'TemplateMeta' | 'TemplateNote';

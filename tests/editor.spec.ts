@@ -6,6 +6,12 @@ import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbo
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project';
 
 const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const dotxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.template';
+const dotmMime = 'application/vnd.ms-word.template.macroEnabled.12';
+const docxMain = mimeType + '.main+xml';
+const dotxMain = dotxMime + '.main+xml';
+const docmMain = 'application/vnd.ms-word.document.macroEnabled.main+xml';
+const dotmMain = 'application/vnd.ms-word.template.macroEnabledTemplate.main+xml';
 
 function editable(page: Page) {
   return page.locator('.document-editor:not(.staging) .superdoc-page');
@@ -38,6 +44,17 @@ async function captureDocx(page: Page, info: TestInfo, filename: string): Promis
 async function openFile(page: Page, name: string, buffer: Buffer): Promise<void> {
   await page.locator('#file-input').setInputFiles({ name, mimeType, buffer });
   await expect(page.locator('#canvas')).toHaveAttribute('aria-busy', 'false');
+}
+
+async function saveFromFileMenu(page: Page, info: TestInfo, action: string, filename: string): Promise<Buffer> {
+  await page.locator('#file-menu summary').click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: action, exact: true }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename()).toBe(filename);
+  const path = info.outputPath(filename);
+  await download.saveAs(path);
+  return readFile(path);
 }
 
 test('creates, styles, exports, reopens, and restores a local draft', async ({ page }, info) => {
@@ -486,6 +503,138 @@ test('searches template names and headings across the expanded gallery and expor
   expect(body).toContain('Monitor and respond');
 });
 
+test('exports and opens a reusable DOTX template with its table, styles, and attachment', async ({ page }, info) => {
+  await openWorkspace(page);
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+  await page.getByRole('button', { name: 'Product launch plan', exact: true }).click();
+  await expect(editable(page)).toContainText('Readiness checks');
+  const original = await captureDocx(page, info, 'launch-template-source.docx');
+  // A Word package renamed to .dotx still declares its document format.
+  await page.locator('#file-input').setInputFiles({ name: 'Wrong extension.dotx', mimeType: dotxMime,
+    buffer: await original.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.locator('#notice')).toHaveText('The package does not contain a supported DOTX main document.');
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Product launch plan');
+
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+  const attachments = page.getByRole('dialog', { name: 'Document attachments' });
+  const evidence = Buffer.from('Launch checklist reference.\n');
+  await attachments.getByLabel('Select attachments').setInputFiles({ name: 'launch.txt', mimeType: 'text/plain', buffer: evidence });
+  await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+  await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const exported = await saveFromFileMenu(page, info, 'Save Word template (.dotx)…', 'Product launch plan.dotx');
+  const dotx = await JSZip.loadAsync(exported);
+  expect(await dotx.file('[Content_Types].xml')!.async('string')).toContain(dotxMain);
+  expect(await dotx.file('word/document.xml')!.async('string')).toMatch(/<w:tbl>[\s\S]*?Evidence required[\s\S]*?<\/w:tbl>/);
+  expect(await dotx.file('word/styles.xml')!.async('string')).toMatch(/w:styleId="Heading1"/);
+  const media = dotx.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  expect(media).toHaveLength(1);
+  expect((await media[0].async('nodebuffer')).equals(evidence)).toBe(true);
+
+  await page.locator('#file-input').setInputFiles({ name: 'Imported launch.DOTX', mimeType: dotxMime, buffer: exported });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Imported launch');
+  await expect(editable(page)).toContainText('Readiness checks');
+  const docx = await captureDocx(page, info, 'launch-from-template.docx');
+  expect(await docx.file('[Content_Types].xml')!.async('string')).toContain(docxMain);
+  expect((await docx.file(media[0].name)!.async('nodebuffer')).equals(evidence)).toBe(true);
+});
+
+test('keeps personal templates through reload and creates independent drafts with their attachments', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Reusable policy');
+  await page.keyboard.insertText('Original policy wording.');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+  const attachments = page.getByRole('dialog', { name: 'Document attachments' });
+  const evidence = Buffer.from('Policy reference.\n');
+  await attachments.getByLabel('Select attachments').setInputFiles({ name: 'policy.txt', mimeType: 'text/plain', buffer: evidence });
+  await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+  await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Add to My templates', exact: true }).click();
+  await expect(page.locator('#notice')).toHaveText('Added “Reusable policy” to My templates.');
+  await page.reload();
+  const name = page.getByRole('textbox', { name: 'Document name' });
+  await expect(name).toHaveValue('Reusable policy');
+
+  const gallery = page.getByRole('dialog', { name: 'Templates' });
+  async function openPersonalTemplates() {
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+    await gallery.getByLabel('Category').selectOption('My templates');
+    await expect(gallery.getByRole('button', { name: 'Reusable policy', exact: true })).toBeVisible();
+  }
+  await openPersonalTemplates();
+  await gallery.getByRole('button', { name: 'Reusable policy', exact: true }).click();
+  await expect(gallery).toBeHidden();
+  await expect(page.locator('#canvas')).toHaveAttribute('aria-busy', 'false');
+  await editable(page).getByText('Original policy wording.').click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Edited copy.');
+  await name.fill('Policy draft copy');
+  await name.press('Enter');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+
+  await openPersonalTemplates();
+  await gallery.getByRole('button', { name: 'Reusable policy', exact: true }).click();
+  await expect(name).toHaveValue('Reusable policy');
+  await expect(editable(page)).not.toContainText('Edited copy.');
+  await openPersonalTemplates();
+  const remove = gallery.getByRole('button', { name: 'Remove Reusable policy from My templates' });
+  page.once('dialog', (confirmation) => confirmation.dismiss());
+  await remove.click();
+  await expect(remove).toBeVisible();
+  page.once('dialog', (confirmation) => confirmation.accept());
+  await remove.click();
+  await expect(remove).toBeHidden();
+  await expect(gallery.getByRole('status')).toHaveText('Add a document to My templates from the File menu.');
+  await gallery.getByRole('button', { name: 'Done' }).click();
+  const copy = await captureDocx(page, info, 'personal-template-copy.docx');
+  const media = copy.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  expect(media).toHaveLength(1);
+  expect((await media[0].async('nodebuffer')).equals(evidence)).toBe(true);
+});
+
+test('round-trips DOTM templates with existing VBA and macro-enabled templates without a project', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Template source');
+  await page.keyboard.insertText('Reusable content with a VBA project.');
+  const source = await captureDocx(page, info, 'macro-template-seed.docx');
+  const originalManifest = await source.file('[Content_Types].xml')!.async('string');
+  const fixture = await signedVbaFixture(source);
+  const manifest = source.file('[Content_Types].xml')!;
+  source.file('[Content_Types].xml', (await manifest.async('string')).replace(docmMain, dotmMain));
+  await page.locator('#file-input').setInputFiles({ name: 'Macro template.dotm', mimeType: dotmMime,
+    buffer: await source.generateAsync({ type: 'nodebuffer' }) });
+  const name = page.getByRole('textbox', { name: 'Document name' });
+  await expect(name).toHaveValue('Macro template');
+  await expect(page.locator('#notice')).toHaveText('Opened the DOTM and retained its VBA project.');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(name).toHaveValue('Macro template');
+  const exported = await saveFromFileMenu(page, info, 'Save Word template with VBA (.dotm)…', 'Macro template.dotm');
+  const dotm = await JSZip.loadAsync(exported);
+  expect(await dotm.file('[Content_Types].xml')!.async('string')).toContain(dotmMain);
+  expect((await dotm.file(fixture.path)!.async('nodebuffer')).equals(fixture.project)).toBe(true);
+  expect((await dotm.file(fixture.relationships)!.async('nodebuffer')).equals(fixture.projectRels)).toBe(true);
+  for (const [part, bytes] of fixture.linked) expect((await dotm.file(part)!.async('nodebuffer')).equals(bytes)).toBe(true);
+
+  const plain = await JSZip.loadAsync(await readFile(info.outputPath('macro-template-seed.docx')));
+  plain.file('[Content_Types].xml', originalManifest.replace(docxMain, dotmMain));
+  await page.locator('#file-input').setInputFiles({ name: 'Blank VBA template.dotm', mimeType: dotmMime,
+    buffer: await plain.generateAsync({ type: 'nodebuffer' }) });
+  await expect(name).toHaveValue('Blank VBA template');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(name).toHaveValue('Blank VBA template');
+  const blank = await saveFromFileMenu(page, info, 'Save macro-enabled Word template (.dotm)…', 'Blank VBA template.dotm');
+  const reopened = await JSZip.loadAsync(blank);
+  expect(await reopened.file('[Content_Types].xml')!.async('string')).toContain(dotmMain);
+  expect(reopened.file('word/vbaProject.bin')).toBeNull();
+});
+
 test('explains desktop conversion when a browser is given a legacy Word file', async ({ page }) => {
   await openWorkspace(page);
   await page.locator('#file-input').setInputFiles({ name: 'Legacy.doc', mimeType: 'application/msword', buffer: Buffer.alloc(8) });
@@ -696,6 +845,13 @@ test('keeps the editor and file actions usable in a narrow viewport', async ({ p
   await openWorkspace(page);
   await expect(page.getByRole('complementary', { name: 'Document sidebar' })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Save DOCX', exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 460 });
+  await page.locator('#file-menu summary').click();
+  const print = page.getByRole('button', { name: 'Print / Save as PDF…', exact: true });
+  await print.scrollIntoViewIfNeeded();
+  await expect(print).toBeInViewport({ ratio: 0.99 });
+  await page.locator('#file-menu summary').click();
+  await page.setViewportSize({ width: 390, height: 760 });
   await expect.poll(async () => {
     const canvas = await page.locator('#canvas').boundingBox();
     const sheet = await page.locator('.superdoc-page').boundingBox();
