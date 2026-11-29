@@ -1,0 +1,82 @@
+{
+  "name": "quire-writer",
+  "version": "0.9.0",
+  "private": true,
+  "description": "An open-source local-first word processor",
+  "author": "Quire Writer contributors",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "engines": {
+    "node": "^24.22.1 || >=26.12.1"
+  },
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "npm run typecheck && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --host 127.0.0.1",
+    "collaboration": "node scripts/serve-collaboration.mjs",
+    "test": "playwright test",
+    "test:desktop": "node --test tests/desktop.test.mjs",
+    "test:rea": "node scripts/verify-docx.mjs",
+    "desktop": "npm run build && electron .",
+    "package": "npm run build && electron-builder --publish never",
+    "desktop:install": "install-electron",
+    "postinstall": "node scripts/patch-superdoc.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.3.0",
+    "@hocuspocus/provider": "2.15.3",
+    "@hocuspocus/server": "2.15.3",
+    "csv-parse": "7.0.3",
+    "jszip": "3.10.2",
+    "lucide": "1.83.0",
+    "superdoc": "1.46.3",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^24.0.0",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "typescript": "6.0.3",
+    "vite": "8.4.0"
+  },
+  "build": {
+    "appId": "org.quirewriter.app",
+    "productName": "Quire Writer",
+    "directories": {
+      "output": "release"
+    },
+    "icon": "build/icon.png",
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "!node_modules/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "identity": null
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "category": "Office",
+      "target": [
+        "AppImage"
+      ],
+      "executableName": "quire-writer"
+    },
+    "artifactName": "${productName}-${version}-${os}-${arch}.${ext}"
+  }
+}

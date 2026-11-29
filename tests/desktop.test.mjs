@@ -1,0 +1,317 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { _electron, expect } from '@playwright/test';
+import JSZip from 'jszip';
+import { startServer, stopServer } from './fixtures/collaboration-server.ts';
+import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook.ts';
+import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
+
+function launchApplication(profile) {
+  const executablePath = process.env.QUIRE_PACKAGED_APP;
+  const userData = `--user-data-dir=${profile}`;
+  return _electron.launch({ executablePath, args: executablePath ? [userData] : [resolve('.'), userData] });
+}
+
+async function readyWindow(application) {
+  const page = await application.firstWindow();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device', { timeout: 20_000 });
+  return page;
+}
+
+async function closeApplication(application) {
+  if (!application) return;
+  // Close isolated test windows even when an assertion interrupts a save.
+  await application.evaluate(({ BrowserWindow }) => {
+    for (const window of BrowserWindow.getAllWindows()) window.destroy();
+  }).catch(() => {});
+  await application.close();
+}
+
+test('desktop saves DOCX, attachments, and a merged ZIP through the native bridge', { timeout: 45_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-'));
+  const file = join(temp, 'Desktop report.docx');
+  let application;
+  try {
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toBeEnabled();
+    const config = await application.evaluate(({ BrowserWindow }) => {
+      const preferences = BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences();
+      return { sandbox: preferences.sandbox, contextIsolation: preferences.contextIsolation, nodeIntegration: preferences.nodeIntegration };
+    });
+    assert.deepEqual(config, { sandbox: true, contextIsolation: true, nodeIntegration: false });
+    assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, file);
+
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'New document', exact: true }).last().click();
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Untitled document');
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+    await page.keyboard.insertText('A document saved from the desktop.');
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+    const layout = page.getByRole('dialog', { name: 'Page layout' });
+    await layout.getByRole('combobox', { name: 'Orientation', exact: true }).selectOption('landscape');
+    await layout.getByRole('button', { name: 'Apply paper', exact: true }).click();
+    await expect(layout.getByRole('status')).toHaveText('Paper settings applied to section 1.');
+    await layout.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Untitled document.docx');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+
+    const zip = await JSZip.loadAsync(await readFile(file));
+    const body = await zip.file('word/document.xml').async('string');
+    assert.match(body, /A document saved from the desktop\./);
+    assert.match(body, /<w:pgSz\b[^>]*w:orient="landscape"/);
+
+    if (process.env.QUIRE_TEST_LEGACY) {
+      const legacy = join(temp, 'Legacy report.doc');
+      await application.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async (_owner, options) => {
+          if (options.filters[0].extensions[0] !== 'doc') throw new Error('Expected the legacy Word save dialog.');
+          return { filePath, canceled: false };
+        };
+      }, legacy);
+      await page.locator('#file-menu summary').click();
+      await page.getByRole('button', { name: 'Save Word 97–2003 (.doc)…', exact: true }).click();
+      await expect(page.locator('#notice')).toHaveText('Saved Untitled document.doc', { timeout: 30_000 });
+      assert.equal((await readFile(legacy)).subarray(0, 8).toString('hex'), 'd0cf11e0a1b11ae1');
+      await page.locator('#file-input').setInputFiles(legacy);
+      await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Legacy report', { timeout: 30_000 });
+      await expect(page.locator('.superdoc-page')).toContainText('A document saved from the desktop.');
+      await expect(page.locator('#notice')).toHaveText('Imported the .doc file as a DOCX draft.');
+      await page.getByRole('textbox', { name: 'Document name' }).fill('Untitled document');
+      await page.getByRole('textbox', { name: 'Document name' }).press('Enter');
+    }
+
+    const savedAttachment = join(temp, 'reference.txt');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (options.filters || !options.defaultPath.endsWith('reference.txt')) throw new Error('Expected an unrestricted attachment save dialog.');
+        return { filePath, canceled: false };
+      };
+    }, savedAttachment);
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+    const attachments = page.getByRole('dialog', { name: 'Document attachments' });
+    const originalBytes = Buffer.from('Reference material preserved byte for byte.\n');
+    await attachments.getByLabel('Select attachments').setInputFiles({ name: 'reference.txt', mimeType: 'text/plain', buffer: originalBytes });
+    await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+    await attachments.getByRole('button', { name: 'Download attachment' }).click();
+    await expect(attachments.locator('#attachment-status')).toHaveText('Attachment exported.');
+    assert.deepEqual(await readFile(savedAttachment), originalBytes);
+    await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+
+    const archiveFile = join(temp, 'Invitation batch.zip');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (options.filters[0].extensions[0] !== 'zip') throw new Error('Expected the ZIP save dialog.');
+        return { filePath, canceled: false };
+      };
+    }, archiveFile);
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+    const merge = page.getByRole('dialog', { name: 'Mail merge' });
+    await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+      name: 'recipients.csv', mimeType: 'text/csv', buffer: Buffer.from('Name\nFirst recipient\nSecond recipient'),
+    });
+    await merge.getByRole('button', { name: 'Insert field' }).click();
+    await expect(merge).not.toBeVisible();
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+    await merge.getByText('Conditional text', { exact: true }).click();
+    await merge.getByLabel('Compare to', { exact: true }).fill('Second recipient');
+    await merge.getByLabel('When true', { exact: true }).fill('Priority invitation');
+    await merge.getByLabel('Otherwise', { exact: true }).fill('Standard invitation');
+    await merge.getByRole('button', { name: 'Insert conditional text', exact: true }).click();
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+    await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+    await expect(merge.locator('#merge-status')).toHaveText('Merged documents exported.');
+    const archive = await JSZip.loadAsync(await readFile(archiveFile));
+    assert.deepEqual(Object.keys(archive.files), ['Untitled document - 1.docx', 'Untitled document - 2.docx']);
+    const second = await JSZip.loadAsync(await archive.file('Untitled document - 2.docx').async('nodebuffer'));
+    const secondBody = await second.file('word/document.xml').async('string');
+    assert.match(secondBody, /Second recipient/);
+    assert.match(secondBody, /Priority invitation/);
+    assert.doesNotMatch(secondBody, /Standard invitation/);
+    const [attachment] = second.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+    assert.deepEqual(await attachment.async('nodebuffer'), originalBytes);
+
+    await merge.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+    const clip = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
+    await attachments.getByLabel('Select attachments').setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: clip });
+    await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+    const video = attachments.locator('video');
+    await expect.poll(() => video.evaluate((player) => player.videoWidth)).toBe(48);
+    await video.evaluate((player) => { player.muted = true; void player.play(); });
+    await expect.poll(() => video.evaluate((player) => player.currentTime)).toBeGreaterThan(0.05);
+
+    await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Templates' }).getByRole('button', { name: 'Decision memo', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Decision memo');
+    await expect(page.locator('.document-editor:not(.staging)')).toContainText('Options considered');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  } finally {
+    await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('desktop opens an Excel named range and saves the personalized DOCX', { timeout: 45_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-excel-'));
+  let application;
+  try {
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+    const openMerge = async () => {
+      await page.locator('.quick-menu summary').click();
+      await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+      return page.getByRole('dialog', { name: 'Mail merge' });
+    };
+    const merge = await openMerge();
+    await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+      name: 'recipients.xlsx', mimeType: excelMime, buffer: await recipientWorkbookFixture(),
+    });
+    const named = merge.getByRole('combobox', { name: 'Named range', exact: true });
+    await expect(named).toBeEnabled();
+    await named.selectOption({ label: 'InviteList (Invitees)' });
+    await expect(merge.getByText('3 recipients loaded')).toBeVisible();
+    await expect(merge.locator('#merge-preview')).toContainText('04875');
+    await merge.getByRole('combobox', { name: 'Merge field', exact: true }).selectOption('Postal code');
+    await merge.getByRole('button', { name: 'Insert field', exact: true }).click();
+    await expect(merge).not.toBeVisible();
+    await openMerge();
+    const document = join(temp, 'Recipient.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, document);
+    await merge.getByRole('button', { name: 'Save recipient DOCX', exact: true }).click();
+    await expect(merge.getByRole('status')).toHaveText('Recipient document exported.');
+    const merged = await JSZip.loadAsync(await readFile(document));
+    assert.match(await merged.file('word/document.xml').async('string'), /<w:t[^>]*>04875<\/w:t>/);
+  } finally {
+    await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('desktop inspects VBA and saves the project and source through native dialogs', { timeout: 60_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-vba-'));
+  let application;
+  try {
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    const blank = join(temp, 'Seed.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, blank);
+    await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText(/^Saved .+\.docx$/);
+    const zip = await JSZip.loadAsync(await readFile(blank));
+    const fixture = await signedVbaFixture(zip);
+    await page.locator('#file-input').setInputFiles({
+      name: 'Desktop VBA.docm', mimeType: macroDocumentMime, buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+    });
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Desktop VBA');
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+    const inspector = page.getByRole('dialog', { name: 'VBA project' });
+    await expect(inspector.getByLabel('Module source')).toContainText('Welcome, Zoë');
+    const source = join(temp, 'Greeting.txt');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (!options.defaultPath.endsWith('Greeting.txt')) throw new Error('Expected a VBA source filename.');
+        return { filePath, canceled: false };
+      };
+    }, source);
+    await inspector.getByRole('button', { name: 'Save source text…' }).click();
+    await expect(inspector.getByRole('status')).toHaveText('Saved the module source as UTF-8 text.');
+    assert.equal(await readFile(source, 'utf8'), fixture.procedure);
+    await inspector.getByRole('button', { name: 'Done', exact: true }).click();
+    const docm = join(temp, 'Preserved.docm');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (options.filters[0].extensions[0] !== 'docm') throw new Error('Expected the DOCM save dialog.');
+        return { filePath, canceled: false };
+      };
+    }, docm);
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Save DOCM with VBA…', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Desktop VBA.docm');
+    const saved = await JSZip.loadAsync(await readFile(docm));
+    assert.ok((await saved.file(fixture.path).async('nodebuffer')).equals(fixture.project));
+    assert.ok((await saved.file(fixture.relationships).async('nodebuffer')).equals(fixture.projectRels));
+    for (const [path, bytes] of fixture.linked) assert.ok((await saved.file(path).async('nodebuffer')).equals(bytes), path);
+  } finally {
+    await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('desktop profiles share and download the same attachment', { timeout: 60_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-coauthor-'));
+  let server;
+  let host;
+  let guest;
+  const fileAction = async (page, name) => {
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name, exact: true }).click();
+  };
+  const openAttachments = async (page) => {
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+    return page.getByRole('dialog', { name: 'Document attachments' });
+  };
+  try {
+    server = await startServer(join(temp, 'rooms'));
+    host = await launchApplication(join(temp, 'host'));
+    const hostPage = await readyWindow(host);
+    const original = Buffer.from('A shared attachment from the desktop.\n');
+    const hostAttachments = await openAttachments(hostPage);
+    await hostAttachments.getByLabel('Select attachments').setInputFiles({ name: 'shared.txt', mimeType: 'text/plain', buffer: original });
+    await expect(hostAttachments.locator('#attachment-status')).toHaveText('Attachment added.');
+    await hostAttachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await fileAction(hostPage, 'Share and coauthor…');
+    await hostPage.getByLabel('Collaboration server').fill(server.address);
+    await hostPage.getByRole('button', { name: 'Start sharing' }).click();
+    const invitation = hostPage.getByLabel('Editor invitation');
+    await expect(invitation).toBeVisible({ timeout: 20_000 });
+    await expect.poll(async () => /^ws:\/\/127\.0\.0\.1:\d+\/#quire=[a-f0-9]{64}$/.test(await invitation.inputValue())).toBe(true);
+    const invite = await invitation.inputValue();
+
+    guest = await launchApplication(join(temp, 'guest'));
+    const guestPage = await readyWindow(guest);
+    await fileAction(guestPage, 'Share and coauthor…');
+    const joining = guestPage.getByLabel('Invitation to join');
+    await joining.fill(invite);
+    await expect.poll(async () => await joining.inputValue() === invite).toBe(true);
+    await guestPage.getByRole('button', { name: 'Join document' }).click();
+    await expect(guestPage.locator('#notice')).toHaveText('Joined the shared document.', { timeout: 20_000 });
+    const guestAttachments = await openAttachments(guestPage);
+    await guestAttachments.getByRole('button', { name: 'shared.txt', exact: true }).click();
+    const download = join(temp, 'shared.txt');
+    await guest.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, download);
+    await guestAttachments.getByRole('button', { name: 'Download attachment' }).click();
+    await expect(guestAttachments.locator('#attachment-status')).toHaveText('Attachment exported.');
+    assert.deepEqual(await readFile(download), original);
+  } finally {
+    await closeApplication(guest);
+    await closeApplication(host);
+    await stopServer(server);
+    await rm(temp, { recursive: true, force: true });
+  }
+});

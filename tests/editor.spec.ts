@@ -1,0 +1,1050 @@
+import { readFile } from 'node:fs/promises';
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import JSZip from 'jszip';
+import { utils as excel, write as writeWorkbook } from 'xlsx';
+import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook';
+import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project';
+
+const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+function editable(page: Page) {
+  return page.locator('.document-editor:not(.staging) .superdoc-page');
+}
+
+async function openWorkspace(page: Page): Promise<void> {
+  await page.goto('/');
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toBeEnabled();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+}
+
+async function blankDocument(page: Page, name: string): Promise<void> {
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'New document', exact: true }).last().click();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Untitled document');
+  await page.getByRole('textbox', { name: 'Document name' }).fill(name);
+  await page.getByRole('textbox', { name: 'Document name' }).press('Enter');
+  await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+}
+
+async function captureDocx(page: Page, info: TestInfo, filename: string): Promise<JSZip> {
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
+  const download = await downloading;
+  const path = info.outputPath(filename);
+  await download.saveAs(path);
+  return JSZip.loadAsync(await readFile(path));
+}
+
+async function openFile(page: Page, name: string, buffer: Buffer): Promise<void> {
+  await page.locator('#file-input').setInputFiles({ name, mimeType, buffer });
+  await expect(page.locator('#canvas')).toHaveAttribute('aria-busy', 'false');
+}
+
+test('creates, styles, exports, reopens, and restores a local draft', async ({ page }, info) => {
+  const errors: Error[] = [];
+  page.on('pageerror', (error) => errors.push(error));
+  await openWorkspace(page);
+  await expect(page.getByRole('button', { name: 'Work with Word files', exact: true })).toBeVisible();
+  await blankDocument(page, 'Field report');
+  await page.keyboard.insertText('Quarterly report');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Apply Heading 1', exact: true }).click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Status ');
+  await page.getByRole('button', { name: 'Bold', exact: true }).click();
+  await page.keyboard.insertText('complete');
+
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await expect(page.locator('#outline')).toContainText('Quarterly report');
+  const zip = await captureDocx(page, info, 'roundtrip.docx');
+  const xml = await zip.file('word/document.xml')?.async('string');
+  expect(xml).toContain('Quarterly report');
+  expect(xml).toMatch(/<w:pStyle w:val="Heading1"/);
+  expect(xml).toMatch(/<w:rPr>[^]*?<w:b\b[^]*?complete/);
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Field report');
+  await expect(editable(page)).toContainText('Status complete');
+  await openFile(page, 'Original copy.docx', await readFile(info.outputPath('roundtrip.docx')));
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Original copy');
+  await expect(editable(page)).toContainText('Status complete');
+  expect(errors).toEqual([]);
+});
+
+test('leaves the active document intact when a file is invalid', async ({ page }) => {
+  await openWorkspace(page);
+  await openFile(page, 'Broken.docx', Buffer.from('This is not a Word document.'));
+  await expect(page.locator('#notice')).not.toHaveText('');
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+  await expect(editable(page)).toContainText('Welcome to Quire.');
+});
+
+test('persists tracked changes and keeps viewing mode read-only', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Review');
+  await page.keyboard.insertText('Original text');
+  await page.getByLabel('Document mode').selectOption('suggesting');
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' revised');
+
+  const zip = await captureDocx(page, info, 'tracked.docx');
+  const xml = await zip.file('word/document.xml')?.async('string');
+  expect(xml).toMatch(/<w:ins\b[^]*?revised[^]*?<\/w:ins>/);
+  await page.getByLabel('Document mode').selectOption('viewing');
+  await expect(page.locator('.ProseMirror[contenteditable=true]')).toHaveCount(0);
+  await expect(editable(page)).toContainText('Original text');
+});
+
+test('opens find and replace inside the editor', async ({ page }) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Find test');
+  await page.keyboard.insertText('Zebra and zebra');
+  await page.keyboard.press('ControlOrMeta+f');
+  const search = page.getByRole('textbox', { name: 'Find text', exact: true });
+  await expect(search).toBeVisible();
+  await search.fill('Zebra');
+  await expect(page.locator('body')).toContainText(/1 of 2|2 matches|1\/2/);
+});
+
+async function openMailMerge(page: Page) {
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Mail merge' });
+}
+
+test('authors a Word merge field, previews CSV records, and exports personalized copies', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Invitation');
+  await page.keyboard.insertText('Welcome ');
+  const merge = await openMailMerge(page);
+  const csv = merge.getByLabel('Recipients (CSV or Excel)', { exact: true });
+  await csv.setInputFiles({ name: 'invalid.csv', mimeType: 'text/csv', buffer: Buffer.from('Name,Name\nAda,Example') });
+  await expect(merge.getByRole('status')).toHaveText('Each CSV column needs a unique name.');
+  await csv.setInputFiles({
+    name: 'invited.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('\uFEFFFirst Name,Office\r\n"Ada, ""AJ"" & <team>","Lobby\r\nSide door"\r\n李雷,Reception\r\n'),
+  });
+  await expect(merge.getByText('2 recipients loaded')).toBeVisible();
+  await expect(merge.locator('#merge-preview')).toContainText('Ada, "AJ" & <team>');
+  await merge.getByRole('button', { name: 'Insert field' }).click();
+  await expect(merge).not.toBeVisible();
+  const template = await captureDocx(page, info, 'merge-template.docx');
+  expect(await template.file('word/document.xml')?.async('string')).toMatch(/MERGEFIELD\s+&quot;First Name&quot;/);
+  await openMailMerge(page);
+
+  await merge.getByLabel('Preview recipient').fill('2');
+  await expect(merge.locator('#merge-preview')).toContainText('李雷');
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  const download = await downloading;
+  expect(download.suggestedFilename().replaceAll('_', ' ')).toBe('Invitation - 2.docx');
+  await download.saveAs(info.outputPath('merged-recipient.docx'));
+  const recipient = await JSZip.loadAsync(await readFile(info.outputPath('merged-recipient.docx')));
+  const personalized = await recipient.file('word/document.xml')?.async('string');
+  expect(personalized).toContain('李雷');
+  expect(personalized).toContain('Welcome ');
+  expect(personalized).not.toMatch(/MERGEFIELD|Ada/);
+
+  const batchDownloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  const batchDownload = await batchDownloading;
+  expect(batchDownload.suggestedFilename().replaceAll('_', ' ')).toBe('Invitation - merged.zip');
+  await batchDownload.saveAs(info.outputPath('merged-recipients.zip'));
+  const batch = await JSZip.loadAsync(await readFile(info.outputPath('merged-recipients.zip')));
+  expect(Object.keys(batch.files)).toEqual(['Invitation - 1.docx', 'Invitation - 2.docx']);
+  const first = await batch.file('Invitation - 1.docx')!.async('nodebuffer');
+  const firstDocument = await JSZip.loadAsync(first);
+  expect(await firstDocument.file('word/document.xml')?.async('string')).toContain('Ada, "AJ" &amp; &lt;team&gt;');
+  await merge.getByRole('button', { name: 'Done' }).click();
+  await expect(editable(page)).toContainText('«First Name»');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Invitation');
+  await expect(editable(page)).toContainText('«First Name»');
+  await openFile(page, 'Personalized invitation.docx', first);
+  await expect(editable(page)).toContainText('Ada, "AJ" & <team>');
+  await openMailMerge(page);
+  await expect(merge.getByLabel('Merge field', { exact: true })).toBeHidden();
+});
+
+test('merges an Excel worksheet range with formatted cells, dates, cached formulas, filtering and numeric sorting', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Excel invitation');
+  await page.keyboard.insertText('Placeholder');
+  const template = await captureDocx(page, info, 'excel-merge-template.docx');
+  const document = template.file('word/document.xml')!;
+  const fields = [
+    ['Name', ''], ['Postal code', ''], ['Due', ' \\@ &quot;MMMM d, yyyy&quot;'],
+    ['Fee', ' \\# &quot;#,##0.00&quot;'], ['Rate', ''], ['Score', ''],
+  ].map(([name, picture]) => `<w:fldSimple w:instr="MERGEFIELD &quot;${name}&quot;${picture}"><w:r><w:t>«${name}»</w:t></w:r></w:fldSimple>`);
+  template.file('word/document.xml', (await document.async('string')).replace('Placeholder</w:t></w:r>', '</w:t></w:r>' + fields.join('')));
+  await openFile(page, 'Excel invitation.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  await expect(editable(page)).toContainText('«Postal code»');
+  const merge = await openMailMerge(page);
+  const source = merge.getByLabel('Recipients (CSV or Excel)');
+  await source.setInputFiles({ name: 'recipients.xlsx', mimeType: excelMime, buffer: await recipientWorkbookFixture() });
+  const sheet = merge.getByRole('combobox', { name: 'Worksheet', exact: true });
+  await expect(sheet).toBeEnabled();
+  await expect(sheet).toHaveValue('0');
+  await expect(sheet.locator('option').last()).toHaveText('Archive (hidden)');
+  await expect(merge.getByRole('status')).toHaveText('Add a header row and at least one recipient to the worksheet.');
+  await sheet.selectOption({ label: 'Invitees' });
+  await expect(merge.getByRole('status')).toHaveText('Cell G7 needs a saved formula result. Recalculate and save the workbook.');
+  const range = merge.getByLabel('Cell range', { exact: true });
+  await range.fill('G6:A2');
+  await merge.getByRole('button', { name: 'Apply range' }).click();
+  await expect(merge.getByRole('status')).toHaveText('Enter a valid worksheet range such as A1:F200.');
+  await range.fill('$A$2:$G$6');
+  await merge.getByRole('button', { name: 'Apply range' }).click();
+  await expect(merge.getByText('3 recipients loaded')).toBeVisible();
+  await sheet.selectOption({ label: 'Archive (hidden)' });
+  await expect(merge.locator('#merge-preview')).toContainText('Archived recipient');
+  const named = merge.getByRole('combobox', { name: 'Named range', exact: true });
+  await expect(named.locator('option')).toHaveCount(2);
+  await named.selectOption({ label: 'InviteList (Invitees)' });
+  await expect(sheet).toHaveValue('1');
+  await expect(range).toHaveValue('$A$2:$G$6');
+  await expect(merge.getByText('3 recipients loaded')).toBeVisible();
+  const preview = merge.locator('#merge-preview');
+  for (const value of ['Ada', '04875', '2026-02-27', '$1,234.50', '50%']) await expect(preview).toContainText(value);
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByLabel('Filter column').selectOption('Region');
+  await merge.getByLabel('Contains').fill('north');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Fee');
+  await expect(merge.getByText('2 of 3 recipients match')).toBeVisible();
+  await expect(preview).toContainText('Lin');
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  const result = info.outputPath('excel-recipients.zip');
+  await (await downloading).saveAs(result);
+  const zip = await JSZip.loadAsync(await readFile(result));
+  const output = await Promise.all(Object.values(zip.files).map(async (entry) => {
+    const doc = await JSZip.loadAsync(await entry.async('nodebuffer'));
+    return doc.file('word/document.xml')!.async('string');
+  }));
+  expect(output).toHaveLength(2);
+  for (const value of ['Lin', '02134', 'February 22, 2026', '210.75', '25%', '>6<']) expect(output[0]).toContain(value);
+  for (const value of ['Ada', '04875', 'February 27, 2026', '1,234.50', '50%', '>4<']) expect(output[1]).toContain(value);
+  expect(output.join('')).not.toMatch(/MERGEFIELD|Zoe|\$1,234\.50/);
+});
+
+test('imports legacy Excel, binary Excel, and macro-enabled workbook recipient cells', async ({ page }) => {
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  const source = merge.getByLabel('Recipients (CSV or Excel)');
+  for (const [extension, bookType] of [['xls', 'biff8'], ['xlsb', 'xlsb'], ['xlsm', 'xlsm']] as const) {
+    const book = excel.book_new();
+    excel.book_append_sheet(book, excel.aoa_to_sheet([['Name', 'Postal code'], ['Zoë 東京', '00402']]), 'Recipients');
+    const buffer = writeWorkbook(book, { bookType, type: 'buffer' }) as Buffer;
+    await source.setInputFiles({ name: 'recipients.' + extension, mimeType: 'application/octet-stream', buffer });
+    await expect(merge.getByText('1 recipient loaded')).toBeVisible();
+    await expect(merge.locator('#merge-preview')).toContainText('Zoë 東京');
+    await expect(merge.locator('#merge-preview')).toContainText('00402');
+  }
+  await source.setInputFiles({ name: 'old.csv', mimeType: 'text/csv', buffer: Buffer.from('Name\nCSV fallback') });
+  await expect(merge.getByRole('combobox', { name: 'Worksheet', exact: true })).toBeHidden();
+  await expect(merge.locator('#merge-preview')).toContainText('CSV fallback');
+});
+
+test('rejects oversized expanded workbooks and can read another source afterward', async ({ page }) => {
+  const book = await JSZip.loadAsync(await recipientWorkbookFixture());
+  book.file('xl/media/padding.bin', Buffer.alloc(64 * 1024 * 1024));
+  const compressed = await book.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  expect(compressed.length).toBeLessThan(1024 * 1024);
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  const source = merge.getByLabel('Recipients (CSV or Excel)');
+  await source.setInputFiles({ name: 'expanded.xlsx', mimeType: excelMime, buffer: compressed });
+  await expect(merge.getByRole('status')).toHaveText('Use a workbook whose expanded contents are 64 MB or less.', { timeout: 20_000 });
+  await expect(merge.getByRole('combobox', { name: 'Worksheet', exact: true })).toBeHidden();
+  await source.setInputFiles({ name: 'small.csv', mimeType: 'text/csv', buffer: Buffer.from('Name\nSmall file') });
+  await expect(merge.locator('#merge-preview')).toContainText('Small file');
+});
+
+test('merges imported simple and split complex Word fields without removing ordinary fields', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Merge format');
+  const template = await captureDocx(page, info, 'empty-template.docx');
+  const original = await template.file('word/document.xml')!.async('string');
+  template.file('word/document.xml', original.replace(/(<w:body>)\s*<w:p\b[^]*?<\/w:p>/, '$1' + [
+    '<w:p>',
+    '<w:fldSimple w:instr="MERGEFIELD Person \\* MERGEFORMAT"><w:r><w:rPr><w:b/></w:rPr><w:t>«Person»</w:t></w:r></w:fldSimple>',
+    '<w:r><w:t xml:space="preserve"> — </w:t></w:r>',
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>',
+    '<w:r><w:instrText xml:space="preserve"> MERGE</w:instrText></w:r>',
+    '<w:r><w:instrText xml:space="preserve">FIELD "Office" </w:instrText></w:r>',
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>',
+    '<w:r><w:rPr><w:i/></w:rPr><w:t>«Office»</w:t></w:r>',
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>',
+    '</w:p><w:p><w:fldSimple w:instr="NUMWORDS"><w:r><w:t>2</w:t></w:r></w:fldSimple></w:p>',
+  ].join('')));
+  await openFile(page, 'Imported merged field.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  await expect(editable(page)).toContainText('«Person»');
+  await expect(editable(page)).toContainText('«Office»');
+  const merge = await openMailMerge(page);
+  const csv = merge.getByLabel('Recipients (CSV or Excel)');
+  await csv.setInputFiles({ name: 'missing.csv', mimeType: 'text/csv', buffer: Buffer.from('Person\nAda Lovelace') });
+  await expect(merge.getByText('1 recipient loaded')).toBeVisible();
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await expect(merge.getByRole('status')).toHaveText('CSV columns missing for Office.');
+  await csv.setInputFiles({
+    name: 'complete.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Person,Office\nAda Lovelace,"East wing\nSecond floor\tReception"'),
+  });
+  await expect(merge.locator('#merge-preview')).toContainText('Second floor');
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await (await downloading).saveAs(info.outputPath('merged-imported.docx'));
+  const doc = await JSZip.loadAsync(await readFile(info.outputPath('merged-imported.docx')));
+  const xml = await doc.file('word/document.xml')!.async('string');
+  expect(xml).not.toMatch(/MERGEFIELD|«Person»|«Office»/);
+  expect(xml).toContain('NUMWORDS');
+  expect(xml).toMatch(/<w:rPr>[^<]*<w:b\b[^]*?<\/w:rPr><w:t[^>]*>Ada Lovelace/);
+  expect(xml).toMatch(/<w:rPr>[^<]*<w:i\b[^]*?<\/w:rPr><w:t[^>]*>East wing<\/w:t><w:br[^>]*><w:t[^>]*>Second floor<\/w:t><w:tab[^>]*><w:t[^>]*>Reception/);
+});
+
+test('formats nonempty merge values and exports only sorted matching recipients', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Filtered mailing');
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'mailing.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Name,Region,Priority\r\nAlice,West,3\r\nbruno,East,1\r\n,East,10\r\nCasey,East,2\r\n'),
+  });
+  await expect(merge.getByText('4 recipients loaded')).toBeVisible();
+  await merge.getByText('Field options', { exact: true }).click();
+  await merge.getByLabel('Text before a value').fill('Attn: "');
+  await merge.getByLabel('Text after a value').fill('"!');
+  await merge.getByLabel('Capitalization').selectOption('Upper');
+  await merge.getByRole('button', { name: 'Insert field' }).click();
+  await expect(merge).not.toBeVisible();
+
+  await openMailMerge(page);
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByLabel('Filter column').selectOption('Region');
+  await merge.getByLabel('Contains').fill('North');
+  await expect(merge.getByText('0 of 4 recipients match')).toBeVisible();
+  await expect(merge.getByRole('button', { name: 'Save all as ZIP' })).toBeDisabled();
+  await merge.getByLabel('Contains').fill('east');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Priority');
+  await merge.getByLabel('Sort direction').selectOption('descending');
+  await expect(merge.getByText('3 of 4 recipients match')).toBeVisible();
+  await expect(merge.locator('#merge-preview')).toContainText('10');
+
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await downloading).saveAs(info.outputPath('filtered-merge.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('filtered-merge.zip')));
+  const files = Object.values(archive.files);
+  expect(files).toHaveLength(3);
+  const xmls = await Promise.all(files.map(async (file) => {
+    const doc = await JSZip.loadAsync(await file.async('nodebuffer'));
+    return doc.file('word/document.xml')!.async('string');
+  }));
+  expect(xmls[0]).not.toContain('Attn:');
+  expect(xmls[1]).toContain('Attn: "CASEY"!');
+  expect(xmls[2]).toContain('Attn: "BRUNO"!');
+  expect(xmls.join('')).not.toMatch(/MERGEFIELD|ALICE/);
+});
+
+test('previews conditional text and merges both results after reopening a Word template', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Conditional greeting');
+  const recipients = { name: 'tiers.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Points\n9007199254740993\n9007199254740992') };
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
+  await merge.getByText('Conditional text', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Comparison', exact: true }).selectOption('>=');
+  await merge.getByLabel('Compare to', { exact: true }).fill('9007199254740993');
+  await merge.getByLabel('When true', { exact: true }).fill('Priority "welcome" & thanks.');
+  await merge.getByLabel('Otherwise', { exact: true }).fill('Standard welcome.');
+  await expect(merge.locator('#merge-result')).toHaveText('Priority "welcome" & thanks.');
+  await merge.getByLabel('Preview recipient').fill('2');
+  await expect(merge.locator('#merge-result')).toHaveText('Standard welcome.');
+  await merge.getByRole('button', { name: 'Insert conditional text', exact: true }).click();
+  await expect(editable(page)).toContainText('«If Points»');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  const template = await captureDocx(page, info, 'conditional-template.docx');
+  const xml = await template.file('word/document.xml')!.async('string');
+  expect(xml.match(/w:fldCharType="begin"/g)).toHaveLength(2);
+  expect(xml).toMatch(/> IF <\/w:instrText>[^]*?MERGEFIELD\s+&quot;Points&quot;[^]*?&gt;= 9007199254740993/);
+  await openFile(page, 'Reopened conditional.docx', await readFile(info.outputPath('conditional-template.docx')));
+  await expect(editable(page)).toContainText('«If Points»');
+  await page.reload();
+  await expect(editable(page)).toContainText('«If Points»');
+  await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
+  const exporting = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await exporting).saveAs(info.outputPath('conditional-results.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('conditional-results.zip')));
+  const outputs = await Promise.all(Object.values(archive.files).map(async (file) => {
+    const document = await JSZip.loadAsync(await file.async('nodebuffer'));
+    return document.file('word/document.xml')!.async('string');
+  }));
+  expect(outputs[0]).toContain('Priority "welcome" &amp; thanks.');
+  expect(outputs[1]).toContain('Standard welcome.');
+  expect(outputs.join('')).not.toMatch(/fldChar|MERGEFIELD|«If/);
+});
+
+test('merges a native conditional footer with wildcard matching and fields in a result', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Footer template');
+  const template = await captureDocx(page, info, 'footer-source.docx');
+  const xmlBody = await template.file('word/document.xml')!.async('string');
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  template.file('word/document.xml', xmlBody.replace(/<w:sectPr\b[^>]*>/, '$&' +
+    `<w:footerReference xmlns:r="${r}" w:type="default" r:id="rIdQuireFixtureFooter"/>`));
+  const relations = await template.file('word/_rels/document.xml.rels')!.async('string');
+  template.file('word/_rels/document.xml.rels', relations.replace('</Relationships>',
+    `<Relationship Id="rIdQuireFixtureFooter" Type="${r}/footer" Target="footer1.xml"/></Relationships>`));
+  const types = await template.file('[Content_Types].xml')!.async('string');
+  template.file('[Content_Types].xml', types.replace('</Types>',
+    '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
+  const boundary = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+  const instr = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
+  const field = (name: string) => boundary('begin') + instr(` MERGEFIELD ${name} `) + boundary('end');
+  template.file('word/footer1.xml', `<w:ftr xmlns:w="${w}"><w:p>` + boundary('begin') + instr(' IF "') +
+    field('Region') + instr('" = "N?rth*" "Hello ') + field('Name') + instr('" ') + boundary('separate') +
+    '<w:r><w:rPr><w:b/></w:rPr><w:t>Regional greeting</w:t></w:r>' + boundary('end') + '</w:p></w:ftr>');
+  await openFile(page, 'Conditional footer.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  await expect(editable(page)).toContainText('Regional greeting');
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'regions.csv', mimeType: 'text/csv', buffer: Buffer.from('Region,Name\nNorthwest,Ada\nSouth,Lin'),
+  });
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await downloading).saveAs(info.outputPath('footer-results.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('footer-results.zip')));
+  const [first, second] = await Promise.all(Object.values(archive.files).map(async (file) => {
+    const document = await JSZip.loadAsync(await file.async('nodebuffer'));
+    return document.file(/^word\/footer[^/]*\.xml$/)[0].async('string');
+  }));
+  expect(first).toMatch(/<w:b\b[^]*?Hello Ada/);
+  expect(second).not.toMatch(/Hello|Lin|fldChar|Regional greeting/);
+});
+
+test('creates independent drafts from the template gallery and exports the original table', async ({ page }, info) => {
+  await openWorkspace(page);
+  await page.setViewportSize({ width: 440, height: 835 });
+  const gallery = page.getByRole('dialog', { name: 'Templates' });
+  async function openGallery() {
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+    await expect(gallery).toBeVisible();
+  }
+  await openGallery();
+  await expect(gallery.locator('.template-card:visible')).toHaveCount(16);
+  await gallery.getByRole('combobox', { name: 'Category' }).selectOption('Reporting');
+  await expect(gallery.locator('.template-card:visible')).toHaveCount(4);
+  await gallery.getByRole('button', { name: 'Site visit report', exact: true }).click();
+  const name = page.getByRole('textbox', { name: 'Document name' });
+  await expect(name).toHaveValue('Site visit report');
+  await expect(editable(page)).toContainText('Photo or video filename');
+  await name.fill('Central site inspection');
+  await name.press('Enter');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await openGallery();
+  await gallery.getByRole('button', { name: 'Site visit report', exact: true }).click();
+  await expect(name).toHaveValue('Site visit report');
+  const file = await captureDocx(page, info, 'site-visit-template.docx');
+  const body = await file.file('word/document.xml')!.async('string');
+  expect(body).toMatch(/<w:tbl>[\s\S]*?Photo or video filename[\s\S]*?<\/w:tbl>/);
+  expect(body).toContain('Use Document');
+  await page.reload();
+  await expect(name).toHaveValue('Site visit report');
+  const sidebar = page.getByRole('complementary', { name: 'Document sidebar' });
+  await page.getByRole('button', { name: 'Toggle document sidebar' }).click();
+  await expect(sidebar.getByRole('button', { name: 'Central site inspection', exact: true })).toBeVisible();
+});
+
+test('searches template names and headings across the expanded gallery and exports a launch plan', async ({ page }, info) => {
+  await openWorkspace(page);
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+  const gallery = page.getByRole('dialog', { name: 'Templates' });
+  const search = gallery.getByRole('searchbox', { name: 'Search templates' });
+  const category = gallery.getByRole('combobox', { name: 'Category' });
+  await search.fill('resume');
+  await expect(gallery.getByRole('button', { name: 'One-page résumé', exact: true })).toBeVisible();
+  await category.selectOption('Operations');
+  await expect(gallery.getByRole('status')).toHaveText('No templates match your search.');
+  await search.fill('');
+  await expect(gallery.getByRole('button', { name: 'Service handoff', exact: true })).toBeVisible();
+  await category.selectOption('Planning');
+  await search.fill('launch readiness checks');
+  await expect(gallery.locator('.template-card:visible')).toHaveCount(1);
+  await gallery.getByRole('button', { name: 'Product launch plan', exact: true }).click();
+  await expect(editable(page)).toContainText('Readiness checks');
+  const docx = await captureDocx(page, info, 'product-launch-plan.docx');
+  const body = await docx.file('word/document.xml')!.async('string');
+  expect(body).toMatch(/<w:tbl>[\s\S]*?Evidence required[\s\S]*?<\/w:tbl>/);
+  expect(body).toContain('Monitor and respond');
+});
+
+test('explains desktop conversion when a browser is given a legacy Word file', async ({ page }) => {
+  await openWorkspace(page);
+  await page.locator('#file-input').setInputFiles({ name: 'Legacy.doc', mimeType: 'application/msword', buffer: Buffer.alloc(8) });
+  await expect(page.locator('#notice')).toHaveText('Open .doc files in Quire Writer desktop with LibreOffice installed.');
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+});
+
+test('evaluates Word numeric and date picture switches in an imported template', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Picture fields');
+  await page.keyboard.insertText('Placeholder');
+  const template = await captureDocx(page, info, 'picture-source.docx');
+  const body = await template.file('word/document.xml')!.async('string');
+  template.file('word/document.xml', body.replace('Placeholder</w:t></w:r>', [
+    '</w:t></w:r>',
+    '<w:fldSimple w:instr="MERGEFIELD Amount \\# &quot;$#,##0.00&quot;"><w:r><w:t>«Amount»</w:t></w:r></w:fldSimple>',
+    '<w:r><w:t xml:space="preserve"> due </w:t></w:r>',
+    '<w:fldSimple w:instr="MERGEFIELD Due \\@ &quot;MMMM d, yyyy&quot;"><w:r><w:t>«Due»</w:t></w:r></w:fldSimple>',
+  ].join('')));
+  await openFile(page, 'Picture template.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  await expect(editable(page)).toContainText('«Amount»');
+  const merge = await openMailMerge(page);
+  const csv = merge.getByLabel('Recipients (CSV or Excel)');
+  const row = (date: string) => ({ name: 'billing.csv', mimeType: 'text/csv', buffer: Buffer.from('Amount,Due\n12345678901234567.895,' + date) });
+  await csv.setInputFiles(row('2026-02-31'));
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await expect(merge.getByRole('status')).toHaveText('The “Due” column needs dates in YYYY-MM-DD format.');
+  await csv.setInputFiles(row('2026-02-27'));
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await (await downloading).saveAs(info.outputPath('picture-merged.docx'));
+  const result = await JSZip.loadAsync(await readFile(info.outputPath('picture-merged.docx')));
+  const xml = await result.file('word/document.xml')!.async('string');
+  expect(xml).toContain('$12,345,678,901,234,567.90');
+  expect(xml).toContain('February 27, 2026');
+});
+
+test('edits a DOCM across reload and preserves its VBA project only in explicit DOCM exports', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Initial document');
+  await page.keyboard.insertText('Macro template');
+  const docm = await captureDocx(page, info, 'vba-test-source.docx');
+  const manifest = await docm.file('[Content_Types].xml')!.async('string');
+  docm.file('[Content_Types].xml', manifest.replace(
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
+    'application/vnd.ms-word.document.macroEnabled.main+xml',
+  ).replace('</Types>', [
+    '<Override PartName="/word/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>',
+    '<Override PartName="/word/vbaData.xml" ContentType="application/vnd.ms-word.vbaData+xml"/>',
+    '</Types>',
+  ].join('')));
+  const rels = await docm.file('word/_rels/document.xml.rels')!.async('string');
+  docm.file('word/_rels/document.xml.rels', rels.replace('</Relationships>',
+    '<Relationship Id="rIdVba" Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/></Relationships>'));
+  docm.file('word/_rels/vbaProject.bin.rels',
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2006/relationships/wordVbaData" Target="vbaData.xml"/></Relationships>');
+  const project = Buffer.from('d0cf11e0a1b11ae1ec11ab00', 'hex');
+  const supplemental = '<wne:vbaSuppData xmlns:wne="http://schemas.microsoft.com/office/word/2006/wordml"/>';
+  docm.file('word/vbaProject.bin', project);
+  docm.file('word/vbaData.xml', supplemental);
+
+  await page.locator('#file-input').setInputFiles({
+    name: 'Macro template.docm', mimeType: 'application/vnd.ms-word.document.macroEnabled.12',
+    buffer: await docm.generateAsync({ type: 'nodebuffer' }),
+  });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Macro template');
+  await expect(page.locator('#notice')).toHaveText('Opened the DOCM and retained its VBA project.');
+  await editable(page).getByText('Macro template').click();
+  await page.keyboard.insertText('Edited in Quire ');
+  await expect(editable(page)).toContainText('Edited in Quire');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+  const attachments = page.getByRole('dialog', { name: 'Document attachments' });
+  const notes = Buffer.from('Notes about this template');
+  await attachments.getByLabel('Select attachments').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: notes });
+  await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+  await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(editable(page)).toContainText('Edited in Quire');
+
+  const clean = await captureDocx(page, info, 'vba-free-export.docx');
+  expect(clean.file('word/vbaProject.bin')).toBeNull();
+  expect(await clean.file('[Content_Types].xml')!.async('string')).not.toContain('macroEnabled');
+
+  await page.locator('#file-menu summary').click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save DOCM with VBA…', exact: true }).click();
+  await (await downloading).saveAs(info.outputPath('vba-preserved.docm'));
+  const exported = await JSZip.loadAsync(await readFile(info.outputPath('vba-preserved.docm')));
+  expect(await exported.file('word/vbaProject.bin')!.async('nodebuffer')).toEqual(project);
+  expect(await exported.file('word/vbaData.xml')!.async('string')).toBe(supplemental);
+  expect(await exported.file('word/document.xml')!.async('string')).toContain('Edited in Quire');
+  expect(await exported.file('[Content_Types].xml')!.async('string')).toContain('application/vnd.ms-word.document.macroEnabled.main+xml');
+  const [attachment] = exported.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  expect(await attachment.async('nodebuffer')).toEqual(notes);
+  await page.locator('#file-input').setInputFiles(info.outputPath('vba-preserved.docm'));
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('vba-preserved');
+  await expect(page.locator('#attachment-count')).toHaveText('1');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+  await expect(attachments.getByRole('button', { name: 'notes.txt', exact: true })).toBeVisible();
+});
+
+test('inspects visible VBA modules and preserves all signed project parts across a Word export', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'VBA letter');
+  await page.keyboard.insertText('Signed VBA letter');
+  const template = await captureDocx(page, info, 'unsigned-letter-body.docx');
+  const fixture = await signedVbaFixture(template);
+  await page.locator('#file-input').setInputFiles({ name: 'Signed letter.docm', mimeType: macroDocumentMime,
+    buffer: await template.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Signed letter');
+  await editable(page).getByText('Signed VBA letter').click();
+  await page.keyboard.insertText('Reviewed ');
+  await expect(editable(page)).toContainText('Reviewed');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(editable(page)).toContainText('Reviewed');
+
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'VBA project' });
+  await expect(dialog.getByText('QuireSample', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('Stored signature parts (Legacy, Agile, V3).', { exact: false })).toBeVisible();
+  const moduleSelect = dialog.getByRole('combobox', { name: 'Module' });
+  await expect(moduleSelect.locator('option').first()).toHaveText('Greeting');
+  const source = dialog.getByLabel('Module source', { exact: true });
+  await expect(source).toContainText('Welcome, Zoë');
+  await moduleSelect.selectOption({ label: 'ThisDocument' });
+  await expect(dialog.getByText('Document module · Read-only')).toBeVisible();
+  await expect(source).toContainText('Attribute VB_Name = "ThisDocument"');
+  await moduleSelect.selectOption({ label: 'Greeting' });
+  const sourceDownload = page.waitForEvent('download');
+  await dialog.getByRole('button', { name: 'Save source text…', exact: true }).click();
+  const text = await sourceDownload;
+  expect(text.suggestedFilename()).toBe('Greeting.txt');
+  await text.saveAs(info.outputPath('Greeting.txt'));
+  expect(await readFile(info.outputPath('Greeting.txt'), 'utf8')).toBe(fixture.procedure);
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const docx = await captureDocx(page, info, 'signed-letter-body-only.docx');
+  for (const part of [fixture.path, fixture.relationships, ...fixture.linked.keys()]) expect(docx.file(part)).toBeNull();
+  expect(await docx.file('[Content_Types].xml')!.async('string')).not.toMatch(/macroEnabled|vbaProjectSignature/);
+
+  await page.locator('#file-menu summary').click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save DOCM with VBA…', exact: true }).click();
+  const path = info.outputPath('signed-project-preserved.docm');
+  await (await downloading).saveAs(path);
+  const docm = await JSZip.loadAsync(await readFile(path));
+  expect((await docm.file(fixture.path)!.async('nodebuffer')).equals(fixture.project)).toBe(true);
+  expect((await docm.file(fixture.relationships)!.async('nodebuffer')).equals(fixture.projectRels)).toBe(true);
+  for (const [part, bytes] of fixture.linked) expect((await docm.file(part)!.async('nodebuffer')).equals(bytes), part).toBe(true);
+  expect(await docm.file('word/document.xml')!.async('string')).toContain('Reviewed');
+});
+
+test('keeps a protected VBA project intact and hides its source', async ({ page }, info) => {
+  await openWorkspace(page);
+  const template = await captureDocx(page, info, 'protected-letter-body.docx');
+  const original = await signedVbaFixture(template, true);
+  await page.locator('#file-input').setInputFiles({ name: 'Protected project.docm', mimeType: macroDocumentMime,
+    buffer: await template.generateAsync({ type: 'nodebuffer' }) });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Protected project');
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Inspect VBA project…', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'VBA project' });
+  await expect(dialog.getByRole('status')).toHaveText('The VBA project is protected.');
+  await expect(dialog.getByRole('combobox', { name: 'Module' })).toBeHidden();
+  await expect(dialog.getByLabel('Module source', { exact: true })).toBeHidden();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.locator('#file-menu summary').click();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save DOCM with VBA…', exact: true }).click();
+  const path = info.outputPath('protected-project-preserved.docm');
+  await (await downloading).saveAs(path);
+  const saved = await JSZip.loadAsync(await readFile(path));
+  expect((await saved.file(original.path)!.async('nodebuffer')).equals(original.project)).toBe(true);
+});
+
+test('preserves edits from two tabs by requiring a separate draft for conflicts', async ({ page, context }) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Shared draft');
+  await page.keyboard.insertText('Initial text');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+
+  const other = await context.newPage();
+  await openWorkspace(other);
+  await expect(other.getByRole('textbox', { name: 'Document name' })).toHaveValue('Shared draft');
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' first edit');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+
+  await other.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+  await other.keyboard.press('End');
+  await other.keyboard.insertText(' second edit');
+  await expect(other.locator('#notice')).toContainText('changed in another tab');
+  await other.locator('#file-menu summary').click();
+  await other.getByRole('button', { name: 'Duplicate local draft' }).click();
+  await expect(other.getByRole('textbox', { name: 'Document name' })).toHaveValue('Shared draft copy');
+  await expect(other.locator('#save-label')).toHaveText('Saved on this device');
+  await expect(editable(other)).toContainText('second edit');
+  await expect(editable(page)).toContainText('first edit');
+});
+
+test('keeps the editor and file actions usable in a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 760 });
+  await openWorkspace(page);
+  await expect(page.getByRole('complementary', { name: 'Document sidebar' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Save DOCX', exact: true })).toBeVisible();
+  await expect.poll(async () => {
+    const canvas = await page.locator('#canvas').boundingBox();
+    const sheet = await page.locator('.superdoc-page').boundingBox();
+    return !!canvas && !!sheet && sheet.width <= canvas.width;
+  }).toBe(true);
+  await page.getByRole('button', { name: 'Toggle document sidebar' }).click();
+  await expect(page.getByRole('complementary', { name: 'Document sidebar' })).toBeVisible();
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'example.csv', mimeType: 'text/csv', buffer: Buffer.from('Name\nAvery'),
+  });
+  const batch = merge.getByRole('button', { name: 'Save all as ZIP', exact: true });
+  await expect(batch).toBeVisible();
+  expect(await batch.evaluate((button) => getComputedStyle(button, '::after').content)).toMatch(/^(none|normal)$/);
+});
+
+test('exports and reopens anchored review comments', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Review comment');
+  await page.keyboard.insertText('This sentence needs a comment.');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Add comment…', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Comment', { exact: true }).fill('Please verify this sentence.');
+  await dialog.getByRole('button', { name: 'Add comment', exact: true }).click();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+
+  const zip = await captureDocx(page, info, 'comment.docx');
+  const body = await zip.file('word/document.xml')?.async('string');
+  const comments = await zip.file('word/comments.xml')?.async('string');
+  expect(body).toContain('<w:commentRangeStart');
+  expect(comments).toContain('Please verify this sentence.');
+
+  await openFile(page, 'Comment reopened.docx', await readFile(info.outputPath('comment.docx')));
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Comment reopened');
+  await expect(page.locator('.document-editor .superdoc-page')).toContainText('This sentence needs a comment.');
+});
+
+test('prints two rendered document pages to two PDF pages', async ({ page, browserName }, info) => {
+  test.skip(browserName !== 'chromium', 'Playwright PDF export is Chromium-specific.');
+  await openWorkspace(page);
+  await blankDocument(page, 'Print verification');
+  await page.keyboard.insertText('First page');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert page break', exact: true }).click();
+  await page.keyboard.insertText('Second page');
+  await expect(editable(page)).toHaveCount(2);
+  await expect(editable(page).first()).toContainText('First page');
+  await expect(editable(page).last()).toContainText('Second page');
+
+  const pdf = await page.pdf({ path: info.outputPath('print.pdf'), preferCSSPageSize: true, printBackground: true });
+  const contents = pdf.toString('latin1');
+  expect(contents).toMatch(/^%PDF/);
+  expect(contents.match(/\/Type\s*\/Page\b/g)).toHaveLength(2);
+});
+
+test('keeps a named draft and a saved version independently', async ({ page }) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Versioned document');
+  await page.keyboard.insertText('Snapshot text.');
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Save a version', exact: true }).click();
+  await expect(page.locator('#notice')).toHaveText('Version saved on this device.');
+  await page.locator('.superdoc-page .superdoc-fragment').first().click();
+  await page.keyboard.press('End');
+  await page.keyboard.insertText(' Newer text.');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Version history…', exact: true }).click();
+  await page.getByRole('button', { name: 'Open as copy', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Versioned document version');
+  await expect(editable(page)).toContainText('Snapshot text.');
+  await expect(editable(page)).not.toContainText('Newer text.');
+  await page.getByRole('button', { name: 'Versioned document', exact: true }).click();
+  await expect(editable(page)).toContainText('Newer text.');
+});
+
+for (const note of ['footnote', 'endnote'] as const) {
+  test(`exports an inserted ${note} as WordprocessingML`, async ({ page }, info) => {
+    await openWorkspace(page);
+    await blankDocument(page, 'Document notes');
+    await page.keyboard.insertText('A claim');
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: `Insert ${note}…`, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: `Insert ${note}` });
+    await dialog.getByRole('textbox').fill('A supporting note.');
+    await dialog.getByRole('button', { name: `Insert ${note}`, exact: true }).click();
+    const zip = await captureDocx(page, info, `${note}.docx`);
+    const body = await zip.file('word/document.xml')?.async('string');
+    const notes = await zip.file(`word/${note}s.xml`)?.async('string');
+    expect(body).toContain(`<w:${note}Reference`);
+    expect(notes).toContain('A supporting note.');
+  });
+}
+
+test('changes paper, margins and columns, then reopens the same section settings', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Layout study');
+  await page.keyboard.insertText('Landscape column layout with custom page margins.');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  await layout.getByLabel('Paper size').selectOption('a4');
+  await layout.getByLabel('Orientation').selectOption('landscape');
+  await layout.getByRole('button', { name: 'Apply paper', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Paper settings applied to section 1.');
+  await layout.getByLabel('Left margin', { exact: true }).fill('1.25');
+  await layout.getByLabel('Gutter', { exact: true }).fill('0.25');
+  await layout.getByRole('button', { name: 'Apply margins', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Margins applied to section 1.');
+  await layout.getByLabel('Columns', { exact: true }).fill('2');
+  await layout.getByLabel('Gap (in)', { exact: true }).fill('0.375');
+  await layout.getByRole('button', { name: 'Apply equal columns', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Columns applied to section 1.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+
+  await expect.poll(async () => {
+    const sheet = await editable(page).first().boundingBox();
+    return !!sheet && sheet.width > sheet.height;
+  }).toBe(true);
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  const zip = await captureDocx(page, info, 'page-layout.docx');
+  const xml = await zip.file('word/document.xml')?.async('string');
+  const paper = xml?.match(/<w:pgSz\b[^>]+>/)?.[0];
+  const margins = xml?.match(/<w:pgMar\b[^>]+>/)?.[0];
+  const columns = xml?.match(/<w:cols\b[^>]+>/)?.[0];
+  expect(paper).toContain('w:orient="landscape"');
+  expect(paper).toContain('w:w="16838"');
+  expect(paper).toContain('w:h="11906"');
+  expect(margins).toContain('w:left="1800"');
+  expect(margins).toContain('w:gutter="360"');
+  expect(columns).toContain('w:num="2"');
+  expect(columns).toContain('w:space="540"');
+
+  await openFile(page, 'Reopened layout.docx', await readFile(info.outputPath('page-layout.docx')));
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Reopened layout');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  await expect(layout.getByLabel('Paper size')).toHaveValue('a4');
+  await expect(layout.getByLabel('Left margin', { exact: true })).toHaveValue('1.25');
+  await expect(layout.getByLabel('Columns', { exact: true })).toHaveValue('2');
+  await layout.getByLabel('Left margin', { exact: true }).fill('20');
+  await layout.getByRole('button', { name: 'Apply margins', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('The page must have space inside its margins.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  await expect(layout.getByLabel('Left margin', { exact: true })).toHaveValue('1.25');
+});
+
+test('adds distinct first-page headers and preserves existing running text', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Running text');
+  await page.keyboard.insertText('First page body');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert page break', exact: true }).click();
+  await page.keyboard.insertText('Second page body');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  const position = layout.getByRole('combobox', { name: 'Position', exact: true });
+  const pages = layout.getByRole('combobox', { name: 'Pages', exact: true });
+  const text = layout.getByLabel('Text to append', { exact: true });
+  const add = layout.getByRole('button', { name: 'Add text', exact: true });
+  await text.fill('Running title');
+  await add.click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the header in section 1.');
+  await text.fill('Confidential');
+  await add.click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the header in section 1.');
+  await layout.getByRole('checkbox', { name: 'Different first page for this section' }).check();
+  await pages.selectOption('first');
+  await text.fill('Cover title');
+  await add.click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the header in section 1.');
+  await position.selectOption('footer');
+  await pages.selectOption('default');
+  await text.fill('Publication footer');
+  await add.click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the footer in section 1.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+
+  await expect(editable(page).first()).toContainText('Cover title');
+  await expect(editable(page).last()).toContainText('Running title');
+  await expect(editable(page).last()).toContainText('Confidential');
+  await expect(editable(page).last()).toContainText('Publication footer');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  const zip = await captureDocx(page, info, 'running-text.docx');
+  const body = await zip.file('word/document.xml')?.async('string');
+  expect(body).toContain('<w:titlePg');
+  expect(body).toMatch(/<w:headerReference\b[^>]*w:type="first"/);
+  const headers = await Promise.all(zip.file(/^word\/header[^/]*\.xml$/).map((part) => part.async('string')));
+  expect(headers.some((header) => header.includes('Running title') && header.includes('Confidential'))).toBe(true);
+  expect(headers.some((header) => header.includes('Cover title'))).toBe(true);
+  const footers = await Promise.all(zip.file(/^word\/footer[^/]*\.xml$/).map((part) => part.async('string')));
+  expect(footers.some((footer) => footer.includes('Publication footer'))).toBe(true);
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Running text');
+  await expect(editable(page).first()).toContainText('Cover title');
+  await expect(editable(page).last()).toContainText('Confidential');
+});
+
+test('inserts live page-number and total-page fields into a footer', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Numbered document');
+  await page.keyboard.insertText('First page');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert page break', exact: true }).click();
+  await page.keyboard.insertText('Second page');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  await layout.getByRole('combobox', { name: 'Position', exact: true }).selectOption('footer');
+  await layout.getByRole('textbox', { name: 'Text to append' }).fill('Page');
+  await layout.getByRole('button', { name: 'Add text', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the footer in section 1.');
+  await layout.getByRole('combobox', { name: 'Number format', exact: true }).selectOption('upperRoman');
+  await layout.getByRole('spinbutton', { name: 'Restart at', exact: true }).fill('7');
+  await layout.getByRole('button', { name: 'Apply page numbering', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Page numbering applied to section 1.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const footerText = editable(page).first().getByText('Page', { exact: true });
+  await footerText.scrollIntoViewIfNeeded();
+  const bounds = await footerText.boundingBox();
+  expect(bounds).not.toBeNull();
+  await page.mouse.dblclick(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
+  await expect.poll(async () => {
+    await page.keyboard.press('ArrowRight');
+    return page.evaluate(() => {
+      const selection = document.getSelection();
+      return document.activeElement?.classList.contains('sd-header-footer') &&
+        selection?.isCollapsed && selection.anchorNode?.textContent === 'Page' &&
+        selection.anchorOffset === 'Page'.length;
+    });
+  }).toBe(true);
+  await page.keyboard.press('Space');
+  await expect.poll(() => page.evaluate(() => document.activeElement?.textContent)).toMatch(/^Page[ \u00a0]$/);
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert page number', exact: true }).click();
+  await page.keyboard.insertText(' of ');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert total pages', exact: true }).click();
+  await page.keyboard.press('Escape');
+
+  await expect(editable(page).first()).toContainText('Page VII of 2');
+  await expect(editable(page).last()).toContainText('Page VIII of 2');
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  const zip = await captureDocx(page, info, 'page-fields.docx');
+  const body = await zip.file('word/document.xml')?.async('string');
+  const numbering = body?.match(/<w:pgNumType\b[^>]*>/)?.[0];
+  expect(numbering).toContain('w:fmt="upperRoman"');
+  expect(numbering).toContain('w:start="7"');
+  const parts = zip.file(/^word\/footer[^/]*\.xml$/);
+  expect(parts).toHaveLength(1);
+  const footer = await parts[0].async('string');
+  expect(footer).toMatch(/<w:instrText[^>]*>\s*PAGE\s*<\/w:instrText>/);
+  expect(footer).toMatch(/<w:instrText[^>]*>\s*NUMPAGES\s+\\\*\s+Arabic\s*<\/w:instrText>/);
+
+  await page.reload();
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Numbered document');
+  await expect(editable(page).last()).toContainText('Page VIII of 2');
+});
+
+test('changes a single section while preserving the preceding section layout', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Two sections');
+  await page.keyboard.insertText('Portrait section');
+  await page.keyboard.press('Enter');
+  await page.keyboard.insertText('Landscape section');
+  await editable(page).first().getByText('Portrait section', { exact: true }).click();
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert section break after paragraph', exact: true }).click();
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  const sections = layout.getByRole('combobox', { name: 'Section', exact: true });
+  await sections.selectOption({ label: 'Section 2' });
+  await layout.getByRole('combobox', { name: 'Orientation', exact: true }).selectOption('landscape');
+  await layout.getByRole('button', { name: 'Apply paper', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Paper settings applied to section 2.');
+  await layout.getByRole('combobox', { name: 'Start this section on', exact: true }).selectOption('oddPage');
+  await layout.getByRole('button', { name: 'Apply section break', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Section break applied to section 2.');
+  await sections.selectOption({ label: 'Section 1' });
+  await expect(layout.getByRole('combobox', { name: 'Orientation', exact: true })).toHaveValue('portrait');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+  const zip = await captureDocx(page, info, 'section-layout.docx');
+  const body = await zip.file('word/document.xml')?.async('string');
+  const sectionsXml = body?.match(/<w:sectPr\b[^]*?<\/w:sectPr>/g);
+  expect(sectionsXml).toHaveLength(2);
+  expect(sectionsXml?.[0]).toMatch(/<w:pgSz\b[^>]*w:w="12240"[^>]*w:h="15840"/);
+  expect(sectionsXml?.[1]).toContain('w:orient="landscape"');
+  expect(sectionsXml?.[1]).toContain('w:val="oddPage"');
+});
+
+test('renders a different running header on even pages', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Odd and even pages');
+  await page.keyboard.insertText('First body');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Insert page break', exact: true }).click();
+  await page.keyboard.insertText('Second body');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  await layout.getByRole('textbox', { name: 'Text to append' }).fill('Odd-page running title');
+  await layout.getByRole('button', { name: 'Add text', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the header in section 1.');
+  await layout.getByRole('checkbox', { name: 'Different odd and even pages for the document' }).check();
+  await expect(layout.getByRole('status')).toHaveText('Odd and even page behavior updated.');
+  await layout.getByRole('combobox', { name: 'Pages', exact: true }).selectOption('even');
+  await layout.getByRole('textbox', { name: 'Text to append' }).fill('Even-page running title');
+  await layout.getByRole('button', { name: 'Add text', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Text added to the header in section 1.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(editable(page).first()).toContainText('Odd-page running title');
+  await expect(editable(page).last()).toContainText('Even-page running title');
+  const zip = await captureDocx(page, info, 'odd-even.docx');
+  const settings = await zip.file('word/settings.xml')?.async('string');
+  expect(settings).toMatch(/<w:evenAndOddHeaders\b(?![^>]*w:val="0")/);
+  const body = await zip.file('word/document.xml')?.async('string');
+  expect(body).toMatch(/<w:headerReference\b[^>]*w:type="even"/);
+});
+
+test('prints a fractional A3 sheet as one physical PDF page', async ({ page, browserName }, info) => {
+  test.skip(browserName !== 'chromium', 'Playwright PDF export is Chromium-specific.');
+  await openWorkspace(page);
+  await blankDocument(page, 'A3 sheet');
+  await page.keyboard.insertText('A3 layout verification');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+  const layout = page.getByRole('dialog', { name: 'Page layout' });
+  await layout.getByRole('combobox', { name: 'Paper size', exact: true }).selectOption('a3');
+  await layout.getByRole('button', { name: 'Apply paper', exact: true }).click();
+  await expect(layout.getByRole('status')).toHaveText('Paper settings applied to section 1.');
+  await layout.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect.poll(async () => {
+    const pixels = await editable(page).first().evaluate((item) => parseFloat((item as HTMLElement).style.height));
+    return pixels;
+  }).toBeGreaterThan(1500);
+  const pdf = await page.pdf({ path: info.outputPath('a3.pdf'), preferCSSPageSize: true, printBackground: true });
+  const contents = pdf.toString('latin1');
+  expect(contents.match(/\/Type\s*\/Page\b/g)).toHaveLength(1);
+  const paper = contents.match(/\/MediaBox\s*\[0\s+0\s+([\d.]+)\s+([\d.]+)\]/);
+  expect(paper).not.toBeNull();
+  expect(Math.abs(Number(paper![1]) - 841.89)).toBeLessThan(1);
+  expect(Math.abs(Number(paper![2]) - 1190.55)).toBeLessThan(1);
+});

@@ -1,0 +1,107 @@
+name: Build and verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            suffix: ''
+            desktop: linux-unpacked/quire-writer
+            browsers: chromium firefox webkit chrome
+            projects: --project=chromium --project=firefox --project=webkit --project=chrome
+          - os: ubuntu-24.04-arm
+            suffix: -arm64
+            desktop: linux-arm64-unpacked/quire-writer
+            browsers: chromium webkit
+            projects: --project=chromium --project=webkit
+          - os: macos-15
+            suffix: ''
+            desktop: mac-arm64/Quire Writer.app/Contents/MacOS/Quire Writer
+            browsers: chromium webkit
+            projects: --project=chromium --project=webkit
+          - os: macos-15-intel
+            suffix: -x64
+            desktop: mac/Quire Writer.app/Contents/MacOS/Quire Writer
+            browsers: chromium webkit
+            projects: --project=chromium --project=webkit
+          - os: windows-latest
+            suffix: ''
+            desktop: win-unpacked/Quire Writer.exe
+            browsers: chromium msedge
+            projects: --project=chromium --project=edge
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      QUIRE_EDGE: ${{ matrix.os == 'windows-latest' && '1' || '' }}
+      QUIRE_CHROME: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps ${{ matrix.browsers }}
+      - if: runner.os != 'Linux'
+        run: npx playwright install ${{ matrix.browsers }}
+      - run: npm test -- ${{ matrix.projects }}
+      - name: Verify DOCX packages with REA
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mapfile -d '' docs < <(find test-results -type f \( -name '*.docx' -o -name '*.docm' \) -print0)
+          npm exec --yes --package=rea-agents@6.10.1 -- npm run test:rea -- "${docs[@]}"
+      - run: npm run desktop:install
+      - run: npm run package
+      - name: Install LibreOffice on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer
+      - name: Install LibreOffice on Windows
+        if: runner.os == 'Windows'
+        run: choco install libreoffice-fresh -y --no-progress
+      - name: Install LibreOffice on macOS
+        if: runner.os == 'macOS'
+        run: brew install --cask libreoffice
+      - name: Smoke-test packaged Linux application
+        if: runner.os == 'Linux'
+        env:
+          QUIRE_PACKAGED_APP: ${{ github.workspace }}/release/${{ matrix.desktop }}
+          QUIRE_TEST_LEGACY: '1'
+        run: xvfb-run -a npm run test:desktop
+      - name: Smoke-test packaged macOS or Windows application
+        if: runner.os != 'Linux'
+        env:
+          QUIRE_PACKAGED_APP: ${{ github.workspace }}/release/${{ matrix.desktop }}
+          QUIRE_TEST_LEGACY: '1'
+        run: npm run test:desktop
+      - run: git archive --format=zip --output=release/Quire-Writer-source.zip HEAD
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: quire-${{ runner.os }}${{ matrix.suffix }}
+          path: |
+            dist/
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.AppImage
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: verification-${{ runner.os }}${{ matrix.suffix }}
+          path: test-results/
+          if-no-files-found: ignore

@@ -1,0 +1,80 @@
+# Quire Writer
+
+Quire Writer is an open-source word processor for Word files. The browser and desktop applications share an editor and can work with local drafts offline. Browser drafts are stored in IndexedDB for the site that opened them.
+
+## Run from source
+
+Use the Node version in `.nvmrc`.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the development URL printed by Vite. For a production browser build, use `npm run build` and serve the contents of `dist/` on a static server. Use `npm run preview` to check the production build locally.
+
+```sh
+npm run desktop:install
+npm run desktop
+npm run package
+```
+
+Package on the operating system you intend to distribute to. The build produces a macOS DMG and ZIP, a Windows NSIS installer, or a Linux AppImage. Development installers are unsigned for distribution purposes.
+
+On Debian 13 ARM64, the AppImage runtime needs `libz.so`, which is provided by [`zlib1g-dev`](https://packages.debian.org/trixie/arm64/zlib1g-dev/filelist).
+
+## Document workflow
+
+Open a Word file from the File menu. Quire keeps the imported file as a local draft and leaves the source file on disk untouched. Rename the draft in the title field. Save DOCX creates a copy through your browser’s download flow or the desktop save dialog.
+
+Choose **File → Templates** to browse 16 editable layouts across planning, reporting, writing, and operations. Search by name, topic, or section heading. Start a launch plan, run of show, incident review, service handoff, oral history interview, or another document as a fresh local draft. Template headings, tables, and styles carry into DOCX exports.
+
+Quire Writer desktop imports and saves Word 97–2003 `.doc` files through an installed copy of LibreOffice. A nonstandard installation can set `QUIRE_LIBREOFFICE_EXE` to the absolute executable path. Conversion runs in a temporary profile with macros disabled. Legacy conversion can change formatting.
+
+Open a `.docm` to edit its document text. **File → Inspect VBA project** lists the modules of a visible project and can export a module as UTF-8 text. Protected projects can be saved with the document and their source stays hidden. **Save DOCM with VBA** retains the existing project, supplemental data, and any supported signature parts. Use Word to check signature validity. **Save DOCX** exports the document without VBA. VBA editing and execution are still pending.
+
+Use the formatting toolbar for text styling, links, images, lists, and tables. The Document menu adds headings, page and section breaks, comments, footnotes, endnotes, and display controls. **Page layout** can set paper dimensions, orientation, margins, gutters, equal columns, section break types, and numbering by section. Add text to default, first-page, or even-page headers and footers. Double-click a visible header or footer to edit it and insert page-number or total-page fields from the Document menu. Use the sidebar to jump to headings or reopen a draft. Press Ctrl+F or Command+F while editing to find and replace text. Suggesting tracks edits and Viewing makes the document read-only.
+
+A local draft belongs to the browser profile or desktop application on that device. Keep exported DOCX copies for personal backups or to move files between devices. Choose **File → Save a version** to keep a snapshot. Version history opens a previous snapshot as a new draft. If two browser tabs edit the same draft, the second save reports a conflict. Use **File → Duplicate local draft** to retain that tab’s edits as another draft.
+
+Use **Document → Attachments** to choose video, audio, images, or other files from your device, or drop files into the attachment panel. Supported media plays in the panel using the browser or desktop runtime’s codecs. Every attachment can be downloaded in its original format. Quire stores files with the local draft and includes them in saved versions and exported DOCX and DOCM files for reopening in Quire. Each document can hold 32 files, up to 64 MB per file and 128 MB total. Use DOCX or DOCM to carry attachments when exporting.
+
+**Document → Mail merge** loads UTF-8 CSV and Excel workbooks (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`). For Excel, choose a worksheet, select a named range, or enter a range such as `A2:F200`. Use the first data row for unique column names. Quire reads displayed Excel values, including leading zeros and currency, and uses saved results for formulas. Recalculate and save the workbook if a formula has no saved result. Recipient data stays on the device in memory for the current draft.
+
+Position the cursor, choose a column, and insert a Word merge field. **Field options** can add text around nonempty values and apply capitalization, number, currency, or date formats. For a CSV, use ungrouped numbers and YYYY-MM-DD dates with these options. **Filter and sort recipients** controls preview and export order. Export a single personalized DOCX or a ZIP with one DOCX per matching recipient. The recipient source can contain up to 10,000 records and 256 columns. Choose an Excel workbook up to 16 MB with up to 64 MB of expanded contents. A batch supports up to 500 recipients and 200 MB of output.
+
+In the same dialog, open **Conditional text** to create a Word `IF` field. Choose a recipient column and a comparison, enter the two possible results, and check the selected recipient’s preview. Quire also merges imported `IF` fields that use supported nested merge fields in comparisons and text results. Equality comparisons accept `*` and `?` wildcards. [Word IF field syntax](https://support.microsoft.com/en-us/word/field-codes-if-field)
+
+Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, label layouts, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
+
+## Coauthor a document
+
+Run `npm run collaboration` to start the local server at `ws://127.0.0.1:12345`. In Quire, choose **File → Share and coauthor** and select **Start sharing**. Other editors paste the invitation under **Invitation to join** in their own Quire window. Anyone holding the invitation can edit the document and add, download, or remove its shared attachments.
+
+Starting a shared session uploads existing document attachments to the selected server. Coauthors see additions and removals while they work. Quire downloads attachments when needed and retains verified copies in the local draft while they belong to the room. Export DOCX or DOCM, save a version, or duplicate the draft from the shared session to keep a complete copy, including files you haven't opened. Leaving the session saves the local draft with its cached attachments. Older collaboration servers can still coauthor text in documents without attachments.
+
+The server stores documents and attachment data in `.quire-rooms/` by default. Set `QUIRE_COLLAB_STORAGE` to choose a persistent directory or `QUIRE_COLLAB_PORT` to change the port. To share across devices, provide a `wss://` endpoint through a TLS reverse proxy. Forward WebSocket upgrades and HTTPS requests under the same endpoint path, including its `__quire/attachments/v1/` subpath. Allow at least 129 MiB per HTTP request for attachment batches. The browser and desktop accept insecure connections to loopback addresses only. Keep invitations private and back up the complete server storage directory.
+
+## Verify
+
+```sh
+npm run build
+npx playwright install chromium firefox webkit
+npm test
+npm run desktop:install
+npm run test:desktop
+```
+
+The continuous build is configured to run browser and desktop checks on x64 and ARM64 Linux, Intel and Apple Silicon macOS, and x64 Windows. Each job bundles the target installer and corresponding project source. Browser checks cover Chrome, Chromium, Firefox, WebKit, and Microsoft Edge. Set `QUIRE_CHROME=1` to include an installed Google Chrome in local checks.
+
+Set `QUIRE_TEST_LEGACY=1` when running the desktop suite to include the real LibreOffice .doc round trip.
+
+Run REA from a trusted installation against exported DOCX or DOCM packages.
+
+```sh
+npm run test:rea -- /absolute/path/to/exported.docx
+```
+
+Set `REA_EXECUTABLE` to a specific REA executable or its `.mjs` entry point when needed. The verifier retains REA’s original JSON in `test-results/rea/` and checks the source digest and required package parts. Browser tests separately inspect exported WordprocessingML and reopen the edited file. The underlying interchange standard is [ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/).
+
+[AGPL-3.0 license](LICENSE) · [Third-party notices and source](THIRD_PARTY_NOTICES.md)
