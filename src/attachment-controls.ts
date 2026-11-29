@@ -124,32 +124,30 @@ export function bindAttachments(dialog: HTMLDialogElement) {
         media.preload = 'metadata';
         if (media instanceof HTMLVideoElement) media.playsInline = true;
       }
-      let blobStarted = false;
-      const useBlob = () => {
-        if (revision !== previewRevision || blobStarted) return;
-        blobStarted = true;
-        media.addEventListener('error', () => {
-          if (revision === previewRevision) previewStatus.textContent = 'Preview unavailable. Download the original file to open it.';
-        }, { once: true });
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        previewUrl = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
-        media.src = previewUrl;
+      const unavailable = () => {
+        if (revision === previewRevision) previewStatus.textContent = 'Preview unavailable. Download the original file to open it.';
       };
-      preview.append(media);
-      // WebKit can decode WebM through MediaSource when it cannot load the same file as a Blob URL.
-      if (format.mime === 'video/webm' && media instanceof HTMLVideoElement && navigator.vendor === 'Apple Computer, Inc.' &&
-          typeof MediaSource !== 'undefined') {
-        const mime = [webmSourceType(bytes), format.mime].find((type) => type && MediaSource.isTypeSupported(type));
-        if (mime) {
-          try {
-            streamWebmPreview(media, bytes, mime, revision, useBlob);
-          } catch {
-            useBlob();
+      media.addEventListener('error', () => {
+        if (revision !== previewRevision) return;
+        // Older WebKit can decode WebM through MediaSource after rejecting its Blob URL.
+        if (format.mime === 'video/webm' && media instanceof HTMLVideoElement && navigator.vendor === 'Apple Computer, Inc.' &&
+            typeof MediaSource !== 'undefined') {
+          const mime = [webmSourceType(bytes), format.mime].find((type) => type && MediaSource.isTypeSupported(type));
+          if (mime) {
+            try {
+              streamWebmPreview(media, bytes, mime, revision, unavailable);
+              return;
+            } catch {
+              unavailable();
+              return;
+            }
           }
-          return;
         }
-      }
-      useBlob();
+        unavailable();
+      }, { once: true });
+      preview.append(media);
+      previewUrl = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
+      media.src = previewUrl;
     } catch (error) {
       if (revision === previewRevision) previewStatus.textContent = error instanceof Error ? error.message : String(error);
     }

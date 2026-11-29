@@ -11,6 +11,26 @@ import { preview } from 'vite';
 const host = '127.0.0.1';
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 
+async function probeMediaControls(paths) {
+  const report = (data) => fetch('/_safari_media_events', { method: 'POST', body: JSON.stringify(data) });
+  await report({ control: 'page-ready' });
+  for (const path of paths) {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.width = 48;
+    video.height = 32;
+    video.src = '/_safari_media_control' + path;
+    document.body.append(video);
+    let rejection;
+    video.play().catch((error) => { rejection = String(error); });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    await report({ control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection });
+    video.pause();
+    video.remove();
+  }
+}
+
 async function availablePort() {
   const socket = createServer().listen(0, host);
   await once(socket, 'listening');
@@ -39,7 +59,11 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
       configurePreviewServer(server) {
         server.middlewares.use('/_safari_media_control', (request, response) => {
           if (request.url === '/') {
-            response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Safari video control</title><body></body>');
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end(
+              `<!doctype html><title>Safari video control</title><body><script>
+                addEventListener('load', () => setTimeout(() => (${probeMediaControls})(${JSON.stringify([...controls.keys()])}), 0));
+              </script>`,
+            );
             return;
           }
           const media = controls.get(request.url);
@@ -58,7 +82,7 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
           let body = '';
           request.on('data', (data) => { if (body.length < 1000) body += String(data).slice(0, 1000); });
           request.on('end', () => {
-            if (mediaEvents.length < 20) {
+            if (mediaEvents.length < 30) {
               try { mediaEvents.push(JSON.parse(body)); } catch { mediaEvents.push({ invalid: body }); }
             }
             response.writeHead(204).end();
@@ -119,32 +143,6 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     }, selector, name, type, base64);
   }
 
-  await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
-  const probeControls = async (paths, done) => {
-    try {
-      const results = [];
-      for (const path of paths) {
-        const video = document.createElement('video');
-        video.muted = true;
-        video.playsInline = true;
-        video.src = `/_safari_media_control${path}`;
-        document.body.append(video);
-        let rejection;
-        video.play().catch((error) => { rejection = String(error); });
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        results.push({ control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection });
-        video.pause();
-        video.remove();
-      }
-      done(results);
-    } catch (error) {
-      done({ error: String(error) });
-    }
-  };
-  const probe = await command('POST', `${session}/execute/async`, { script: `(${probeControls})(...arguments);`, args: [[...controls.keys()]] });
-  assert(Array.isArray(probe) && probe.length === controls.size, `Safari media control failed: ${JSON.stringify(probe)}`);
-  t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(probe)}`);
-
   await command('POST', `${session}/url`, { url: origin });
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
   await click('#file-menu summary');
@@ -179,11 +177,19 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   const video = controls.get('/recording.webm').bytes;
   try {
     await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
-    await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
     await expect.poll(() => mediaEvents.some(({ event, width, time }) => event === 'timeupdate' && width === 48 && time > 0.05),
       { timeout: 12_000, message: 'Safari should decode and play the original WebM attachment' }).toBe(true);
+    await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
   } catch (error) {
     t.diagnostic(`Safari media events ${JSON.stringify(mediaEvents)}`);
+    mediaEvents.length = 0;
+    try {
+      await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
+      await expect.poll(() => mediaEvents.filter(({ control }) => controls.has(control)).length, { timeout: 12_000 }).toBe(controls.size);
+    } catch (cause) {
+      t.diagnostic(`Safari media controls did not finish: ${cause.message}`);
+    }
+    t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(mediaEvents)}`);
     throw error;
   }
   await click('#attachment-done');
@@ -202,20 +208,22 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
       const link = event.target.closest('a[download]');
       if (!link?.href.startsWith('blob:')) return;
       event.preventDefault();
-      window.savedWordCopy = { href: link.href, name: link.download };
+      const copy = { name: link.download };
+      window.savedWordCopy = copy;
+      fetch(link.href).then((response) => response.arrayBuffer()).then(
+        (bytes) => { copy.bytes = [...new Uint8Array(bytes)]; },
+        (error) => { copy.error = String(error); },
+      );
     }, { capture: true });
   });
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
   await click('#merge-one');
   await expect.poll(() => execute(() => window.savedWordCopy?.name)).toBe('Project brief - 1.docx');
-  const exportBytes = await command('POST', `${session}/execute/async`, {
-    script: `const done = arguments[arguments.length - 1];
-      fetch(window.savedWordCopy.href).then((response) => response.arrayBuffer()).then(
-        (bytes) => done([...new Uint8Array(bytes)]), (error) => done(String(error)));`, args: [],
-  });
-  assert(Array.isArray(exportBytes), `Could not read the Word export: ${exportBytes}`);
-  const document = await JSZip.loadAsync(Uint8Array.from(exportBytes));
+  await expect.poll(() => execute(() => Boolean(window.savedWordCopy?.bytes || window.savedWordCopy?.error))).toBe(true);
+  const { bytes, error } = await execute(() => window.savedWordCopy);
+  assert(Array.isArray(bytes), `Could not read the Word export: ${error}`);
+  const document = await JSZip.loadAsync(Uint8Array.from(bytes));
   const xml = await document.file('word/document.xml').async('string');
   assert.match(xml, /Milestones/);
   assert.match(xml, />Ada<\/w:t>/);
