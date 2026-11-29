@@ -20,7 +20,22 @@ async function availablePort() {
 }
 
 test('desktop Safari opens a template, plays an attachment, and exports a Word merge', { timeout: 120_000 }, async (t) => {
-  const app = await preview({ preview: { host, port: 0 }, build: { outDir: process.env.QUIRE_SAFARI_DIST ?? 'dist' } });
+  const mediaEvents = [];
+  const app = await preview({
+    preview: { host, port: 0 },
+    build: { outDir: process.env.QUIRE_SAFARI_DIST ?? 'dist' },
+    plugins: [{
+      name: 'record-safari-media-events',
+      configurePreviewServer(server) {
+        server.middlewares.use('/_safari_media_events', (request, response) => {
+          request.on('data', (data) => {
+            if (mediaEvents.length < 20) mediaEvents.push(String(data).slice(0, 400));
+          });
+          request.on('end', () => response.writeHead(204).end());
+        });
+      },
+    }],
+  });
   t.after(() => app.close());
   const origin = `http://${host}:${app.httpServer.address().port}`;
   const driverPort = await availablePort();
@@ -84,6 +99,16 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
 
   await click('.quick-menu summary');
   await click('[data-action="attachments"]');
+  await execute(() => {
+    for (const event of ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'error']) {
+      document.addEventListener(event, ({ target }) => {
+        if (target instanceof HTMLVideoElement && target.closest('#attachment-preview')) {
+          navigator.sendBeacon('/_safari_media_events', JSON.stringify({ event, readyState: target.readyState,
+            width: target.videoWidth, code: target.error?.code, message: target.error?.message }));
+        }
+      }, true);
+    }
+  });
   const video = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
   await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
   await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
@@ -106,6 +131,7 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     await click('#safari-test-play');
     await expect.poll(() => read('video', 'currentTime'), { timeout: 12_000 }).toBeGreaterThan(0.05);
   } catch (error) {
+    t.diagnostic(`Safari media events ${mediaEvents.join(' ')}`);
     const media = await execute(() => {
       const player = document.querySelector('#attachment-preview video');
       return { readyState: player.readyState, networkState: player.networkState, width: player.videoWidth,
