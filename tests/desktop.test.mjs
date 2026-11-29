@@ -144,7 +144,18 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     await merge.getByRole('button', { name: 'Insert conditional text', exact: true }).click();
     await page.locator('.quick-menu summary').click();
     await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+    const prompts = merge.locator('#merge-prompts');
+    await prompts.getByText('Prompts and bookmarks', { exact: true }).click();
+    await prompts.getByLabel('Prompt text', { exact: true }).fill('Where is the meeting?');
+    await prompts.getByLabel('Ask once per export').check();
+    await prompts.getByRole('button', { name: 'Insert prompt or bookmark', exact: true }).click();
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
     await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+    const answer = page.getByRole('dialog', { name: 'Answer mail merge prompt' });
+    await expect(answer).toContainText('Where is the meeting?');
+    await answer.getByRole('textbox', { name: 'Answer', exact: true }).fill('Meeting room 3');
+    await answer.getByRole('button', { name: 'Continue merge' }).click();
     await expect(merge.locator('#merge-status')).toHaveText('Merged documents exported.');
     const archive = await JSZip.loadAsync(await readFile(archiveFile));
     assert.deepEqual(Object.keys(archive.files), ['Untitled document - 1.docx', 'Untitled document - 2.docx']);
@@ -152,6 +163,7 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     const secondBody = await second.file('word/document.xml').async('string');
     assert.match(secondBody, /Second recipient/);
     assert.match(secondBody, /Priority invitation/);
+    assert.match(secondBody, /Meeting room 3/);
     assert.doesNotMatch(secondBody, /Standard invitation/);
     const [attachment] = second.file(/^customXml\/quire-media\/[^/]+\.bin$/);
     assert.deepEqual(await attachment.async('nodebuffer'), originalBytes);

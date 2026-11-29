@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import JSZip from 'jszip';
 import { CFB, utils as excel, write as writeWorkbook } from 'xlsx';
@@ -793,10 +793,7 @@ test('groups recipients in an imported Word label table using Next and Next If',
   expect(labels).toEqual([['Ada1', '', ''], ['Ben2', 'Cam3', 'Dan4'], ['Eli5', '', '']]);
 });
 
-test('merges a native conditional footer with wildcard matching and fields in a result', async ({ page }, info) => {
-  await openWorkspace(page);
-  await blankDocument(page, 'Footer template');
-  const template = await captureDocx(page, info, 'footer-source.docx');
+async function addWordFooter(template: JSZip, content: string) {
   const xmlBody = await template.file('word/document.xml')!.async('string');
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
   const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -808,12 +805,19 @@ test('merges a native conditional footer with wildcard matching and fields in a 
   const types = await template.file('[Content_Types].xml')!.async('string');
   template.file('[Content_Types].xml', types.replace('</Types>',
     '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
+  template.file('word/footer1.xml', `<w:ftr xmlns:w="${w}"><w:p>${content}</w:p></w:ftr>`);
+}
+
+test('merges a native conditional footer with wildcard matching and fields in a result', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Footer template');
+  const template = await captureDocx(page, info, 'footer-source.docx');
   const boundary = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
   const instr = (text: string) => `<w:r><w:instrText xml:space="preserve">${text}</w:instrText></w:r>`;
   const field = (name: string) => boundary('begin') + instr(` MERGEFIELD ${name} `) + boundary('end');
-  template.file('word/footer1.xml', `<w:ftr xmlns:w="${w}"><w:p>` + boundary('begin') + instr(' IF "') +
+  await addWordFooter(template, boundary('begin') + instr(' IF "') +
     field('Region') + instr('" = "N?rth*" "Hello ') + field('Name') + instr('" ') + boundary('separate') +
-    '<w:r><w:rPr><w:b/></w:rPr><w:t>Regional greeting</w:t></w:r>' + boundary('end') + '</w:p></w:ftr>');
+    '<w:r><w:rPr><w:b/></w:rPr><w:t>Regional greeting</w:t></w:r>' + boundary('end'));
   await openFile(page, 'Conditional footer.docx', await template.generateAsync({ type: 'nodebuffer' }));
   await expect(editable(page)).toContainText('Regional greeting');
   const merge = await openMailMerge(page);
@@ -830,6 +834,149 @@ test('merges a native conditional footer with wildcard matching and fields in a 
   }));
   expect(first).toMatch(/<w:b\b[^]*?Hello Ada/);
   expect(second).not.toMatch(/Hello|Lin|fldChar|Regional greeting/);
+});
+
+test('authors Word mail merge prompts, reuses an Ask answer, and cancels an export without downloading', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Meeting invitations');
+  const csv = { name: 'invitees.csv', mimeType: 'text/csv', buffer: Buffer.from('First name\nAda\nLin') };
+  let merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  await expect(merge.locator('#merge-preview')).toContainText('Ada');
+  const group = merge.locator('#merge-prompts');
+  async function insertRule(kind: string, configure: () => Promise<void>) {
+    if (!await group.evaluate((details: HTMLDetailsElement) => details.open)) await group.locator('summary').click();
+    await group.getByRole('combobox', { name: 'Rule type', exact: true }).selectOption(kind);
+    await configure();
+    await group.getByRole('button', { name: 'Insert prompt or bookmark' }).click();
+    await expect(merge).toBeHidden();
+  }
+  await insertRule('ASK', async () => {
+    await group.getByLabel('Bookmark name', { exact: true }).fill('MeetingDate');
+    await group.getByLabel('Prompt text', { exact: true }).fill('When is the meeting?');
+    await group.getByLabel('Ask once per export').check();
+  });
+  await expect(editable(page)).toContainText('«Ask MeetingDate»');
+  await openMailMerge(page);
+  await insertRule('REF', async () => {});
+  await expect(editable(page)).toContainText('«MeetingDate»');
+  await openMailMerge(page);
+  await insertRule('REF', async () => {});
+  await openMailMerge(page);
+  await insertRule('FILLIN', async () => {
+    await group.getByLabel('Prompt text', { exact: true }).fill('What is the personal note?');
+    await group.getByLabel('Ask once per export').uncheck();
+    await group.getByLabel('Use a default answer').check();
+    await group.getByLabel('Default answer', { exact: true }).fill('General update');
+  });
+  await expect(editable(page)).toContainText('«Fill in»');
+  const template = await saveFromFileMenu(page, info, 'Save Word template (.dotx)…', 'Meeting invitations.dotx');
+  const draft = await JSZip.loadAsync(template);
+  const native = await draft.file('word/document.xml')!.async('string');
+  const instructions = await page.evaluate((xml) => {
+    const word = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    return Array.from(new DOMParser().parseFromString(xml, 'application/xml').getElementsByTagNameNS(word, 'instrText'),
+      (instruction) => instruction.textContent?.trim());
+  }, native);
+  expect(instructions).toEqual(['ASK MeetingDate "When is the meeting?" \\o', 'REF MeetingDate', 'REF MeetingDate',
+    'FILLIN "What is the personal note?" \\d "General update"']);
+
+  await page.locator('#file-input').setInputFiles({ name: 'Invitation template.dotx', mimeType: dotxMime, buffer: template });
+  await expect(page.locator('#doc-name')).toHaveValue('Invitation template');
+  merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  const answers = page.getByRole('dialog', { name: 'Answer mail merge prompt' });
+  const answer = answers.getByRole('textbox', { name: 'Answer', exact: true });
+  const saveAll = merge.getByRole('button', { name: 'Save all as ZIP' });
+  const continued = answers.getByRole('button', { name: 'Continue merge' });
+  const downloads: string[] = [];
+  page.on('download', (file) => downloads.push(file.suggestedFilename()));
+  await saveAll.click();
+  await expect(answers).toContainText('When is the meeting?');
+  await answers.getByRole('button', { name: 'Cancel merge' }).click();
+  await expect(merge.getByRole('status')).toHaveText('Merge canceled.');
+  expect(downloads).toEqual([]);
+
+  const downloading = page.waitForEvent('download');
+  await saveAll.click();
+  await expect(answers).toContainText('Applies to the whole export');
+  await answer.fill('11 January & 12 January');
+  await continued.click();
+  await expect(answers).toContainText('Recipient 1 · Ada');
+  await expect(answer).toHaveValue('General update');
+  await answer.fill('Bring a notebook.\nCheck in at reception.');
+  await continued.click();
+  await expect(answers).toContainText('Recipient 2 · Lin');
+  await expect(answer).toHaveValue('General update');
+  await continued.click();
+  await (await downloading).saveAs(info.outputPath('prompt-answers.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('prompt-answers.zip')));
+  expect(Object.keys(archive.files)).toEqual(['Invitation template - 1.docx', 'Invitation template - 2.docx']);
+  for (const [index, file] of Object.values(archive.files).entries()) {
+    const bytes = await file.async('nodebuffer');
+    await writeFile(info.outputPath(file.name), bytes);
+    const doc = await JSZip.loadAsync(bytes);
+    const xml = await doc.file('word/document.xml')!.async('string');
+    expect(xml.match(/11 January &amp; 12 January/g)).toHaveLength(2);
+    expect(xml).not.toMatch(/fldChar|instrText|fldSimple|When is the meeting/);
+    if (index === 0) expect(xml).toMatch(/Bring a notebook\.<\/w:t><w:br\/><w:t[^>]*>Check in at reception\./);
+    else expect(xml).toContain('General update');
+  }
+});
+
+test('merges imported nested prompts and bookmark values in field order after record selection', async ({ page }, info) => {
+  await openWorkspace(page);
+  const template = await captureDocx(page, info, 'prompt-import-base.docx');
+  const xml = await template.file('word/document.xml')!.async('string');
+  const boundary = (type: string) => '<w:r><w:fldChar w:fldCharType="' + type + '"/></w:r>';
+  const instruction = (code: string) => '<w:r><w:instrText xml:space="preserve">' + code + '</w:instrText></w:r>';
+  const parsed = (...codes: string[]) => boundary('begin') + codes.join('') + boundary('end');
+  const field = (code: string) => parsed(instruction(code));
+  const contents = [
+    parsed(instruction(' SET Audience "From '), field(' MERGEFIELD Name '), instruction('" ')),
+    field(' REF Audience \\* Upper '),
+    parsed(instruction(' IF '), field(' MERGEFIELD Region '), instruction(' = "North" "'),
+      field(' FILLIN "Northern note?" '), instruction('" "No note" ')),
+    field(' SET Audience "All guests" '), field(' REF Audience '),
+    parsed(instruction(' SKIPIF '), field(' MERGEFIELD Region '), instruction(' = "Skip" ')),
+  ];
+  template.file('word/document.xml', xml.replace(/(<w:body\b[^>]*>)[\s\S]*?(<w:sectPr\b)/, '$1<w:p>' + contents.join('</w:p><w:p>') + '</w:p>$2'));
+  await addWordFooter(template, field(' REF Audience \\* Lower '));
+  await openFile(page, 'Imported prompts.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'regions.csv', mimeType: 'text/csv', buffer: Buffer.from('Name,Region\nOmit,Skip\nAda,North\nLin,South\nBen,North'),
+  });
+  await expect(merge.locator('#merge-preview')).toContainText('Omit');
+  const answers = page.getByRole('dialog', { name: 'Answer mail merge prompt' });
+  const answer = answers.getByRole('textbox', { name: 'Answer', exact: true });
+  const continued = answers.getByRole('button', { name: 'Continue merge' });
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await expect(answers).toContainText('Northern note?');
+  await expect(answers).toContainText('Recipient 2');
+  await answer.fill('Winter details');
+  await continued.click();
+  await expect(answers).toContainText('Recipient 4');
+  await expect(answer).toHaveValue('Winter details');
+  await answer.fill('Snow plan');
+  await continued.click();
+  await (await downloading).saveAs(info.outputPath('imported-prompt-answers.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('imported-prompt-answers.zip')));
+  expect(Object.keys(archive.files)).toEqual(['Imported prompts - 2.docx', 'Imported prompts - 3.docx', 'Imported prompts - 4.docx']);
+  const [ada, lin, ben] = await Promise.all(Object.values(archive.files).map(async (file) => {
+    const doc = await JSZip.loadAsync(await file.async('nodebuffer'));
+    const xml = await doc.file('word/document.xml')!.async('string');
+    const footer = await doc.file(/^word\/footer[^/]*\.xml$/)[0].async('string');
+    expect(footer).toContain('all guests');
+    expect(footer).not.toMatch(/fldChar|instrText|fldSimple/);
+    expect(xml).not.toMatch(/fldChar|instrText|fldSimple|Omit/);
+    expect(xml).toContain('All guests');
+    return xml;
+  }));
+  expect(ada).toMatch(/FROM ADA[\s\S]*Winter details/);
+  expect(lin).toMatch(/FROM LIN[\s\S]*No note/);
+  expect(ben).toMatch(/FROM BEN[\s\S]*Snow plan/);
 });
 
 test('creates independent drafts from the template gallery and exports the original table', async ({ page }, info) => {

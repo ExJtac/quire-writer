@@ -6,6 +6,8 @@ import { recipientText, type Recipients, type RecipientValue } from './recipient
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
 import { bindMailLabels, mailLabelsMarkup } from './label-controls';
 import type { LabelContents, LabelLayout, LabelOutput } from './mailing-labels';
+import { bindMergeAnswer, bindMergePrompts, mergeAnswerDialog, mergePromptFields } from './merge-prompt-controls';
+import type { RequestMergeAnswer } from './merge-prompts';
 
 export const mailMergeMarkup = `
   <dialog id="mail-merge-dialog" class="app-dialog mail-merge-dialog" aria-labelledby="mail-merge-title">
@@ -91,6 +93,7 @@ export const mailMergeMarkup = `
           <label>Sort by <select id="merge-sort-column"></select></label>
           <label>Sort direction <select id="merge-order"><option value="ascending">Ascending</option><option value="descending">Descending</option></select></label>
         </details>
+        ${mergePromptFields}
         ${mailLabelsMarkup}
         <label>Preview recipient <input type="number" id="merge-recipient" min="1" step="1" value="1"></label>
         <dl id="merge-preview"></dl>
@@ -102,11 +105,12 @@ export const mailMergeMarkup = `
       <p id="merge-status" role="status" class="dialog-hint"></p>
       <div class="dialog-actions"><button id="merge-close">Done</button></div>
     </form>
-  </dialog>`;
+  </dialog>
+  ${mergeAnswerDialog}`;
 
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
-  save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping) => Promise<boolean>;
+  save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping, ask: RequestMergeAnswer) => Promise<boolean>;
   saveLabels: (layout: LabelLayout, contents: LabelContents, recipients: Recipients, mapping: MergeMapping,
     output: LabelOutput) => Promise<boolean>;
 };
@@ -184,6 +188,8 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   let generation = 0;
   let busy = false;
   let columnMatches: MergeMapping = {};
+  const prompts = bindMergePrompts(dialog.querySelector<HTMLDetailsElement>('#merge-prompts')!, insertField);
+  const ask = bindMergeAnswer(document.querySelector<HTMLDialogElement>('#merge-answer-dialog')!);
   const labels = bindMailLabels(dialog.querySelector<HTMLDetailsElement>('#merge-labels')!, (layout, contents, output) => {
     if (!visible || !actions) return;
     const data = visible;
@@ -337,6 +343,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
     single.disabled = locked || !visible?.rows[recipient.valueAsNumber - 1];
     labels.lock(locked);
+    prompts.lock(locked);
   }
 
   async function doWork(action: () => Promise<void>) {
@@ -360,8 +367,13 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     const save = actions.save;
     void doWork(async () => {
       showStatus('Merging recipients…');
-      if (await save(data, row, matches)) showStatus(row === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
-      else showStatus('');
+      try {
+        if (await save(data, row, matches, ask)) showStatus(row === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
+        else showStatus('');
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
+        showStatus('Merge canceled.');
+      }
     });
   }
 
@@ -538,6 +550,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       greetingAfter.value = ',';
       greetingAlternate.value = 'Hello,';
       labels.reset();
+      prompts.reset();
       enable(false);
       render();
     },

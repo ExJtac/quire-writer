@@ -11,7 +11,7 @@ type Operator = Exclude<MergeComparison, 'blank' | 'filled'>;
 // A Word field may contain other fields in its instruction, independently of
 // the runs that hold its cached result.
 export type RawInstruction = (string | RawInstruction)[];
-type Expression<Field> = { parts: (string | { field: Field })[]; quoted: boolean };
+export type Expression<Field> = { parts: (string | { field: Field })[]; quoted: boolean };
 export type ComparisonInstruction<Field> = { left: Expression<Field>; operator: Operator; right: Expression<Field> };
 export type ConditionalInstruction<Field> = ComparisonInstruction<Field> & {
   yes: Expression<Field>; no?: Expression<Field>;
@@ -47,11 +47,10 @@ export function conditionalSource(condition: MergeCondition): string {
   return comparisonSource(condition) + ' ' + quoteFieldText(condition.yes) + ' ' + quoteFieldText(condition.no) + ' ';
 }
 
-function parseComparison<Field>(
+export function tokenizeInstruction<Field>(
   source: RawInstruction, nested: (instruction: RawInstruction) => Field | undefined,
-  keyword: 'IF' | 'NEXTIF' | 'SKIPIF',
-): { comparison: ComparisonInstruction<Field>; results: Expression<Field>[]; invalid: () => Error } {
-  const invalid = () => new Error(`The template contains an unsupported mail merge ${keyword} field.`);
+  invalid: () => Error,
+): Expression<Field>[] {
   const tokens: Expression<Field>[] = [];
   let parts: Expression<Field>['parts'] = [];
   let text = '';
@@ -91,6 +90,15 @@ function parseComparison<Field>(
   }
   if (inQuotes) throw invalid();
   saveToken();
+  return tokens;
+}
+
+function parseComparison<Field>(
+  source: RawInstruction, nested: (instruction: RawInstruction) => Field | undefined,
+  keyword: 'IF' | 'NEXTIF' | 'SKIPIF',
+): { comparison: ComparisonInstruction<Field>; results: Expression<Field>[]; invalid: () => Error } {
+  const invalid = () => new Error(`The template contains an unsupported mail merge ${keyword} field.`);
+  const tokens = tokenizeInstruction(source, nested, invalid);
   const format = tokens.at(-1);
   if (tokens.length >= 6 && tokens.at(-2)?.parts[0] === '\\*' && format?.parts.length === 1 &&
       String(format.parts[0]).toUpperCase() === 'MERGEFORMAT') tokens.splice(-2);
@@ -120,8 +128,11 @@ export function parseRecordComparison<Field>(
 }
 
 export function comparisonFields<Field>(condition: ComparisonInstruction<Field> & Partial<Pick<ConditionalInstruction<Field>, 'yes' | 'no'>>): Field[] {
-  return [condition.left, condition.right, condition.yes, condition.no].flatMap((expression) =>
-    expression?.parts.flatMap((part) => typeof part === 'string' ? [] : [part.field]) ?? []);
+  return [condition.left, condition.right, condition.yes, condition.no].flatMap(expressionFields);
+}
+
+export function expressionFields<Field>(expression?: Expression<Field>): Field[] {
+  return expression?.parts.flatMap((part) => typeof part === 'string' ? [] : [part.field]) ?? [];
 }
 
 function compareText(left: string, right: string): number {
@@ -162,9 +173,9 @@ function evaluateExpression<Field>(expression: Expression<Field> | undefined, ev
   return expression?.parts.map((part) => typeof part === 'string' ? part : evaluate(part.field)).join('') ?? '';
 }
 
-export function comparisonMatches<Field>(condition: ComparisonInstruction<Field>, evaluate: (field: Field) => string): boolean {
-  const left = evaluateExpression(condition.left, evaluate).toLowerCase();
-  const right = evaluateExpression(condition.right, evaluate).toLowerCase();
+function compareValues<Field>(condition: ComparisonInstruction<Field>, leftValue: string, rightValue: string): boolean {
+  const left = leftValue.toLowerCase();
+  const right = rightValue.toLowerCase();
   const { operator } = condition;
   const comparison = !condition.right.quoted ? compareNumbers(decimal(left), decimal(right)) : undefined;
   const order = comparison ?? compareText(left, right);
@@ -179,5 +190,20 @@ export function comparisonMatches<Field>(condition: ComparisonInstruction<Field>
 }
 
 export function evaluateConditional<Field>(condition: ConditionalInstruction<Field>, evaluate: (field: Field) => string): string {
-  return evaluateExpression(comparisonMatches(condition, evaluate) ? condition.yes : condition.no, evaluate);
+  const matches = compareValues(condition, evaluateExpression(condition.left, evaluate), evaluateExpression(condition.right, evaluate));
+  return evaluateExpression(matches ? condition.yes : condition.no, evaluate);
+}
+
+export async function resolveExpression<Field>(
+  expression: Expression<Field> | undefined, evaluate: (field: Field) => string | Promise<string>,
+): Promise<string> {
+  let text = '';
+  for (const part of expression?.parts ?? []) text += typeof part === 'string' ? part : await evaluate(part.field);
+  return text;
+}
+
+export async function resolveComparison<Field>(
+  condition: ComparisonInstruction<Field>, evaluate: (field: Field) => string | Promise<string>,
+): Promise<boolean> {
+  return compareValues(condition, await resolveExpression(condition.left, evaluate), await resolveExpression(condition.right, evaluate));
 }

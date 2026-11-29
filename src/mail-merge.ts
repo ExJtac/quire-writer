@@ -2,13 +2,16 @@ import { parse } from 'csv-parse/browser/esm/sync';
 import JSZip from 'jszip';
 import { keepPackagedMediaUncompressed } from './attachment-package';
 import { archiveName, DOCX, documentName, wordNamespace } from './docx';
-import { comparisonFields, comparisonMatches, comparisonSource, conditionalSource, evaluateConditional, fieldKeyword,
-  parseConditional, parseRecordComparison, quoteFieldText,
+import { comparisonFields, comparisonSource, conditionalSource, evaluateConditional, expressionFields, fieldKeyword,
+  parseConditional, parseRecordComparison, quoteFieldText, resolveComparison, resolveExpression,
   type ComparisonInstruction, type ComparisonOptions, type ConditionalInstruction, type MergeCondition, type RawInstruction,
 } from './merge-condition';
 import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, type CorrespondenceField, type CorrespondenceInsertion,
 } from './merge-correspondence';
 import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
+import { declaredBookmark, parseAssignment, parsePrompt, parseReference, promptFieldInstruction, referencedBookmark,
+  type BookmarkAssignment, type BookmarkReference, type PromptField, type PromptInsertion, type RequestMergeAnswer,
+} from './merge-prompts';
 import { manifestPath, overrides, readManifest, readRelationships, relationshipNamespace, relationshipPath, writeXml } from './package-xml';
 import { invalidXmlText, maxRecipientRows, recipientText, validMergeColumn, validateRecipients,
   type Recipients, type RecipientValue } from './recipient-data';
@@ -44,13 +47,15 @@ export type MergeInsertion = { kind: 'field'; name: string; options: MergeFieldO
   { kind: 'mappedField'; field: WordMergeField; options: MergeFieldOptions } |
   { kind: 'conditional'; name: string; condition: MergeCondition } |
   { kind: Counter | 'NEXT' } |
-  { kind: ConditionalRule; name: string; condition: ComparisonOptions } | CorrespondenceInsertion;
+  { kind: ConditionalRule; name: string; condition: ComparisonOptions } | CorrespondenceInsertion | PromptInsertion;
 type MergeInstruction = MergeFieldOptions & { name: string; mapped?: WordMergeField };
 type ValueProgram = { kind: 'merge'; instruction: MergeInstruction } |
-  { kind: 'conditional'; condition: ConditionalInstruction<ValueProgram> } | { kind: Counter } | CorrespondenceField;
+  { kind: 'conditional'; condition: ConditionalInstruction<ValueProgram> } | { kind: Counter } | CorrespondenceField |
+  Extract<PromptField, { kind: 'FILLIN' }> | BookmarkReference;
 type RecordRule = { kind: 'NEXT' } | { kind: ConditionalRule; condition: ComparisonInstruction<ValueProgram> };
-type MergeProgram = ValueProgram | RecordRule;
-const valueKeywords = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'ADDRESSBLOCK', 'GREETINGLINE', 'MERGEBARCODE']);
+type Binding = Extract<PromptField, { kind: 'ASK' }> | BookmarkAssignment<ValueProgram>;
+type MergeProgram = ValueProgram | RecordRule | Binding;
+const mergeKeywords = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'ADDRESSBLOCK', 'GREETINGLINE', 'MERGEBARCODE', 'ASK', 'FILLIN', 'SET']);
 
 export async function readCsvRecipients(file: File): Promise<Recipients> {
   if (file.size > maxCsvBytes) throw new Error('Choose a CSV file of 4 MB or less.');
@@ -67,6 +72,8 @@ export async function readCsvRecipients(file: File): Promise<Recipients> {
 
 type Field = { program: MergeProgram; first: Element; last: Element; properties?: Element };
 type OpenField = { instruction: RawInstruction; start: Element; separator?: Element; nestedResult: boolean };
+type Instruction = { raw: RawInstruction; simple: Element } | { raw: RawInstruction; begin: OpenField; end: Element };
+type StorySource = { path: string; xml: Document; main: boolean; instructions: Instruction[]; cached: RawInstruction[]; unclosed: OpenField[] };
 type FieldLocation = { program: MergeProgram; first: number[]; last: number[]; properties?: Element };
 type Story = { path: string; xml: Document; fields: FieldLocation[]; main: boolean };
 
@@ -133,6 +140,14 @@ export function mergeFieldAttributes(insertion: MergeInsertion) {
         instruction: correspondenceInstruction(insertion), instructionTokens: null, identifier: insertion.kind,
         resolvedNumber: insertion.kind === 'ADDRESSBLOCK' ? '«Address block»' : '«Greeting line»',
       };
+    case 'FILLIN':
+    case 'ASK':
+    case 'SET':
+    case 'REF': {
+      const label = insertion.kind === 'FILLIN' ? 'Fill in' : insertion.kind === 'REF' ? insertion.bookmark
+        : (insertion.kind === 'ASK' ? 'Ask ' : 'Set ') + insertion.bookmark;
+      return { instruction: promptFieldInstruction(insertion), instructionTokens: null, identifier: insertion.kind, resolvedNumber: `«${label}»` };
+    }
     default:
       return {
         instruction: insertion.kind, instructionTokens: null,
@@ -234,7 +249,7 @@ function complexResult(field: OpenField, close: Element, program: MergeProgram):
   let resultRun: Element | undefined;
   let inResult = false;
   for (let run = first.nextElementSibling; run && run !== last; run = run.nextElementSibling) {
-    if (!inResult && 'condition' in program && wordElement(run, 'fldSimple')) continue;
+    if (!inResult && ('condition' in program || program.kind === 'SET') && wordElement(run, 'fldSimple')) continue;
     if (!wordElement(run, 'r') || [...run.children].some((child) =>
       child.namespaceURI !== wordNamespace || !['rPr', 't', 'tab', 'br', 'instrText', 'fldChar'].includes(child.localName))) {
       throw new Error('A mail merge field spans unsupported document structure.');
@@ -245,10 +260,10 @@ function complexResult(field: OpenField, close: Element, program: MergeProgram):
   return { program, first, last, properties: runProperties(resultRun ?? first) };
 }
 
-function usesRecipients(instruction: RawInstruction): boolean {
+function usesMerge(instruction: RawInstruction, bookmarks: ReadonlySet<string>): boolean {
   const keyword = fieldKeyword(instruction);
-  return valueKeywords.has(keyword) || Object.hasOwn(recordRules, keyword) ||
-    instruction.some((fragment) => typeof fragment !== 'string' && usesRecipients(fragment));
+  return mergeKeywords.has(keyword) || Object.hasOwn(recordRules, keyword) || !!referencedBookmark(instruction, bookmarks) ||
+    instruction.some((fragment) => typeof fragment !== 'string' && usesMerge(fragment, bookmarks));
 }
 
 function checkNoOperands(raw: RawInstruction, keyword: Counter | 'NEXT'): void {
@@ -258,19 +273,22 @@ function checkNoOperands(raw: RawInstruction, keyword: Counter | 'NEXT'): void {
   }
 }
 
-function compileValue(raw: RawInstruction): ValueProgram | undefined {
+function compileValue(raw: RawInstruction, bookmarks: ReadonlySet<string>): ValueProgram | undefined {
   const keyword = fieldKeyword(raw);
   if (keyword === 'MERGEREC' || keyword === 'MERGESEQ') {
     checkNoOperands(raw, keyword);
     return { kind: keyword };
   }
-  if (keyword === 'IF' && usesRecipients(raw)) {
-    return { kind: 'conditional', condition: parseConditional(raw, compileValue) };
+  if (keyword === 'IF' && usesMerge(raw, bookmarks)) {
+    return { kind: 'conditional', condition: parseConditional(raw, (nested) => compileValue(nested, bookmarks)) };
   }
+  if (keyword === 'FILLIN') return parsePrompt(raw, 'FILLIN');
+  const bookmark = referencedBookmark(raw, bookmarks);
+  if (bookmark) return parseReference(raw, bookmark);
   if (keyword === 'ADDRESSBLOCK' || keyword === 'GREETINGLINE') return parseCorrespondence(raw, keyword);
   if (keyword !== 'MERGEFIELD') {
     if (keyword === 'MERGEBARCODE') throw new Error(`The template contains an unsupported ${keyword} merge field.`);
-    if (usesRecipients(raw)) throw new Error('A mail merge field is inside an unsupported Word instruction.');
+    if (usesMerge(raw, bookmarks)) throw new Error('A mail merge field is inside an unsupported Word instruction.');
     return undefined;
   }
   if (raw.some((fragment) => typeof fragment !== 'string')) throw new Error('A MERGEFIELD contains an unsupported nested instruction.');
@@ -278,16 +296,18 @@ function compileValue(raw: RawInstruction): ValueProgram | undefined {
   return instruction && { kind: 'merge', instruction };
 }
 
-function compileInstruction(raw: RawInstruction): MergeProgram | undefined {
+function compileInstruction(raw: RawInstruction, bookmarks: ReadonlySet<string>): MergeProgram | undefined {
   const keyword = fieldKeyword(raw);
+  if (keyword === 'ASK') return parsePrompt(raw, 'ASK');
+  if (keyword === 'SET') return parseAssignment(raw, (nested) => compileValue(nested, bookmarks));
   if (keyword === 'NEXT') {
     checkNoOperands(raw, keyword);
     return { kind: keyword };
   }
   if (keyword === 'NEXTIF' || keyword === 'SKIPIF') {
-    return { kind: keyword, condition: parseRecordComparison(raw, compileValue, keyword) };
+    return { kind: keyword, condition: parseRecordComparison(raw, (nested) => compileValue(nested, bookmarks), keyword) };
   }
-  return compileValue(raw);
+  return compileValue(raw, bookmarks);
 }
 
 function appendInstruction(instruction: RawInstruction, text: string): void {
@@ -296,8 +316,9 @@ function appendInstruction(instruction: RawInstruction, text: string): void {
   else instruction.push(text);
 }
 
-function scanFields(xml: Document): Field[] {
-  const fields: Field[] = [];
+function scanInstructions(xml: Document): Pick<StorySource, 'instructions' | 'cached' | 'unclosed'> {
+  const instructions: Instruction[] = [];
+  const cached: RawInstruction[] = [];
   const stack: OpenField[] = [];
   let simple: Element | undefined;
   function nestedInstruction(instruction: RawInstruction, parent?: OpenField): boolean {
@@ -305,7 +326,7 @@ function scanFields(xml: Document): Field[] {
     if (!parent.separator) parent.instruction.push(instruction);
     else {
       parent.nestedResult = true;
-      if (usesRecipients(instruction)) throw new Error('A mail merge field is nested inside another field’s cached result.');
+      cached.push(instruction);
     }
     return true;
   }
@@ -315,15 +336,8 @@ function scanFields(xml: Document): Field[] {
     const current = stack.at(-1);
     if (node.localName === 'fldSimple') {
       simple = node;
-      const source = [node.getAttributeNS(wordNamespace, 'instr') ?? ''];
-      const program = nestedInstruction(source, current) ? undefined : compileInstruction(source);
-      if (program) {
-        const run = [...node.children].find((child) => wordElement(child, 'r'));
-        if ([...node.children].some((child) => !wordElement(child, 'r')) || node.getElementsByTagNameNS(wordNamespace, 'fldChar').length) {
-          throw new Error('A mail merge field spans unsupported document structure.');
-        }
-        fields.push({ program, first: node, last: node, properties: run && runProperties(run) });
-      }
+      const raw = [node.getAttributeNS(wordNamespace, 'instr') ?? ''];
+      if (!nestedInstruction(raw, current)) instructions.push({ raw, simple });
     }
     if (node.localName === 'instrText' && current && !current.separator) {
       appendInstruction(current.instruction, node.textContent ?? '');
@@ -340,14 +354,36 @@ function scanFields(xml: Document): Field[] {
         if (current) {
           stack.pop();
           if (nestedInstruction(current.instruction, stack.at(-1))) break;
-          const program = compileInstruction(current.instruction);
-          if (program) fields.push(complexResult(current, node, program));
+          instructions.push({ raw: current.instruction, begin: current, end: node });
         }
         break;
     }
   }
-  if (stack.some(({ instruction }) => usesRecipients(instruction))) throw new Error('The template contains an unclosed merge field.');
-  return fields;
+  return { instructions, cached, unclosed: stack };
+}
+
+function compileFields(story: StorySource, bookmarks: ReadonlySet<string>): FieldLocation[] {
+  if (story.cached.some((raw) => usesMerge(raw, bookmarks))) {
+    throw new Error('A mail merge field is nested inside another field’s cached result.');
+  }
+  if (story.unclosed.some(({ instruction }) => usesMerge(instruction, bookmarks))) {
+    throw new Error('The template contains an unclosed merge field.');
+  }
+  return story.instructions.flatMap((field) => {
+    const program = compileInstruction(field.raw, bookmarks);
+    if (!program) return [];
+    if ('simple' in field) {
+      const node = field.simple;
+      const run = [...node.children].find((child) => wordElement(child, 'r'));
+      if ([...node.children].some((child) => !wordElement(child, 'r')) || node.getElementsByTagNameNS(wordNamespace, 'fldChar').length) {
+        throw new Error('A mail merge field spans unsupported document structure.');
+      }
+      const location = elementPath(node);
+      return [{ program, first: location, last: location, properties: run && runProperties(run) }];
+    }
+    const { first, last, ...result } = complexResult(field.begin, field.end, program);
+    return [{ ...result, first: elementPath(first), last: elementPath(last) }];
+  });
 }
 
 function parseXml(source: string): Document {
@@ -393,10 +429,14 @@ function atPath(root: Element, path: number[]): Element {
 
 function columnsFor(program: MergeProgram): string[] {
   if (program.kind === 'merge') return program.instruction.mapped ? [] : [program.instruction.name];
+  if (program.kind === 'SET') return expressionFields(program.value).flatMap(columnsFor);
   return 'condition' in program ? comparisonFields(program.condition).flatMap(columnsFor) : [];
 }
 
 type RecordValues = { number: number; sequence: number; values: Map<string, RecipientValue>; mapping: MergeMapping };
+type BookmarkValues = ReadonlyMap<string, () => Promise<string>>;
+type FieldValue = () => string | Promise<string>;
+type Ask = (field: PromptField, record: RecordValues) => Promise<string>;
 
 function isRecordRule(program: MergeProgram): program is RecordRule {
   return program.kind === 'NEXT' || program.kind === 'NEXTIF' || program.kind === 'SKIPIF';
@@ -423,9 +463,19 @@ async function detachRecipientSource(zip: JSZip, path: string, xml: Document): P
   return mapping;
 }
 
-function resolveField(program: MergeProgram, record?: RecordValues): string {
-  if (!record || isRecordRule(program)) return '';
-  if (program.kind === 'conditional') return evaluateConditional(program.condition, (field) => resolveField(field, record));
+function resolveField(program: ValueProgram, record: RecordValues, bookmarks: BookmarkValues, ask: Ask): string | Promise<string> {
+  if (program.kind === 'conditional') return resolveConditional(program.condition);
+  async function resolveConditional(condition: ConditionalInstruction<ValueProgram>): Promise<string> {
+    const evaluate = (field: ValueProgram) => resolveField(field, record, bookmarks, ask);
+    const matches = await resolveComparison(condition, evaluate);
+    return resolveExpression(matches ? condition.yes : condition.no, evaluate);
+  }
+  if (program.kind === 'FILLIN') return ask(program, record);
+  if (program.kind === 'REF') {
+    const read = bookmarks.get(program.bookmark);
+    if (!read) throw new Error(`Place the Ask or Set Bookmark field for “${program.bookmark}” before its reference.`);
+    return read().then((value) => program.letterCase === 'upper' ? value.toUpperCase() : program.letterCase === 'lower' ? value.toLowerCase() : value);
+  }
   if (program.kind === 'ADDRESSBLOCK' || program.kind === 'GREETINGLINE') {
     return renderCorrespondence(program, (field) => recipientText(record.values.get(record.mapping[field] ?? '') ?? ''));
   }
@@ -437,27 +487,45 @@ function resolveField(program: MergeProgram, record?: RecordValues): string {
   return value ? before + value + after : '';
 }
 
+function bindField(program: ValueProgram | Binding, record: RecordValues, bookmarks: BookmarkValues, ask: Ask) {
+  if (program.kind !== 'ASK' && program.kind !== 'SET') {
+    return { bookmarks, value: () => resolveField(program, record, bookmarks, ask) };
+  }
+  let answer: Promise<string> | undefined;
+  const read = () => answer ??= program.kind === 'ASK' ? ask(program, record)
+    : resolveExpression(program.value, (field) => resolveField(field, record, bookmarks, ask));
+  // Captured maps preserve the active definition when a later field reassigns the name.
+  return { bookmarks: new Map(bookmarks).set(program.bookmark, read), value: async () => { await read(); return ''; } };
+}
+
 export function previewCondition(name: string, condition: MergeCondition, value: string): string {
   return evaluateConditional(parseConditional([' IF ', [name], conditionalSource(condition)], () => value), (result) => result);
 }
 
-function mergeStory(story: Story, recordForField: (index: number) => RecordValues | undefined): string {
+async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Promise<string> {
   const xml = story.xml.cloneNode(true) as Document;
   // Resolve all boundaries before changing any siblings in the cloned XML.
   const fields = story.fields.map(({ program, first, last, properties }) => ({
     program, properties, first: atPath(xml.documentElement, first), last: atPath(xml.documentElement, last),
   }));
+  let bookmarks = plan.firstBookmarks;
   for (const [index, field] of fields.entries()) {
-    writeField(xml, field, resolveField(field.program, recordForField(index)));
+    let value = plan.body[index];
+    if (!story.main && !isRecordRule(field.program)) {
+      const bound = bindField(field.program, plan.first, bookmarks, ask);
+      bookmarks = bound.bookmarks;
+      value = bound.value;
+    }
+    writeField(xml, field, value ? await value() : '');
   }
   return new XMLSerializer().serializeToString(xml);
 }
 
-type MergeDocumentPlan = { first: RecordValues; body: (RecordValues | undefined)[]; sequence: number };
+type MergeDocumentPlan = { first: RecordValues; firstBookmarks: BookmarkValues; body: (FieldValue | undefined)[]; sequence: number };
 
-function planDocument(
-  recipients: Recipients, mapping: MergeMapping, start: number, sequence: number, main: Story | undefined, hasOtherStories: boolean,
-): { next: number; document?: MergeDocumentPlan } {
+async function planDocument(
+  recipients: Recipients, mapping: MergeMapping, start: number, sequence: number, main: Story | undefined, hasOtherStories: boolean, ask: Ask,
+): Promise<{ next: number; document?: MergeDocumentPlan }> {
   const recordAt = (index: number, order: number): RecordValues | undefined => {
     const row = recipients.rows[index];
     return row && { number: index + 1, sequence: order, mapping,
@@ -465,7 +533,9 @@ function planDocument(
   };
   const first = recordAt(start, sequence);
   if (!first) return { next: start + 1 };
-  const body: (RecordValues | undefined)[] = [];
+  const body: (FieldValue | undefined)[] = [];
+  let bookmarks: BookmarkValues = new Map();
+  let firstBookmarks = bookmarks;
   const fields = main?.fields ?? [];
   let index = start;
   let record: RecordValues | undefined = first;
@@ -479,7 +549,10 @@ function planDocument(
       continue;
     }
     if (!isRecordRule(program)) {
-      body.push(record);
+      const bound = bindField(program, record, bookmarks, ask);
+      bookmarks = bound.bookmarks;
+      if (index === start) firstBookmarks = bookmarks;
+      body.push(bound.value);
       if (!used) {
         used = true;
         nextSequence += 1;
@@ -488,7 +561,7 @@ function planDocument(
     }
     body.push(undefined);
     const current = record;
-    const matches = program.kind === 'NEXT' || comparisonMatches(program.condition, (field) => resolveField(field, current));
+    const matches = program.kind === 'NEXT' || await resolveComparison(program.condition, (field) => resolveField(field, current, bookmarks, ask));
     if (program.kind === 'SKIPIF') {
       if (matches) return { next: index + 1 };
     } else if (matches) {
@@ -503,17 +576,17 @@ function planDocument(
   }
   const next = Math.min(index + 1, recipients.rows.length);
   if (nextSequence === sequence && fields.some(({ program }) => !isRecordRule(program))) return { next };
-  return { next, document: { first, body, sequence: nextSequence } };
+  return { next, document: { first, firstBookmarks, body, sequence: nextSequence } };
 }
 
 export async function mergeDocuments(
-  template: Blob, title: string, recipients: Recipients, selectedRow?: number, columnMatches?: MergeMapping,
+  template: Blob, title: string, recipients: Recipients, selectedRow?: number, columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer,
 ): Promise<{ file: Blob; name: string; kind: 'docx' | 'zip' }> {
   const zip = await JSZip.loadAsync(await template.arrayBuffer());
   keepPackagedMediaUncompressed(zip);
   const manifest = await readManifest(zip);
   const parts = overrides(manifest);
-  const stories: Story[] = [];
+  const sources: StorySource[] = [];
   let wordMapping: MergeMapping = {};
   let removedRecipients = false;
   for (const part of parts) {
@@ -534,15 +607,24 @@ export async function mergeDocuments(
       wordMapping = await detachRecipientSource(zip, path, xml);
       continue;
     }
-    const fields = scanFields(xml).map(({ first, last, ...field }) => ({
-      ...field, first: elementPath(first), last: elementPath(last),
-    }));
     const main = type.endsWith('.document.main+xml');
+    sources.push({ path, xml, main, ...scanInstructions(xml) });
+  }
+  const bookmarks = new Set<string>();
+  for (const { instructions } of sources) {
+    for (const { raw } of instructions) {
+      const bookmark = declaredBookmark(raw);
+      if (bookmark) bookmarks.add(bookmark);
+    }
+  }
+  const stories = sources.flatMap((story): Story[] => {
+    const { xml, path, main } = story;
+    const fields = compileFields(story, bookmarks);
     if (!main && fields.some(({ program }) => isRecordRule(program))) {
       throw new Error('Place mail merge record rules in the main document body.');
     }
-    if (fields.length) stories.push({ path, xml, fields, main });
-  }
+    return fields.length ? [{ path, xml, fields, main }] : [];
+  });
   if (removedRecipients) writeXml(zip, manifestPath, manifest);
   if (!stories.length) throw new Error('Insert at least one merge field in the template.');
   const missing = new Set(stories.flatMap(({ fields }) => fields.flatMap(({ program }) => columnsFor(program)))
@@ -558,16 +640,32 @@ export async function mergeDocuments(
   const rules = new Set(main?.fields.map(({ program }) => program.kind));
   if (rules.has('NEXT') && rules.has('SKIPIF')) throw new Error('Use Next record and Skip record if in separate merge templates.');
 
+  const lastAnswers = new Map<PromptField, string>();
+  const ask: Ask = async (field, record) => {
+    const last = lastAnswers.get(field);
+    if (field.once && last !== undefined) return last;
+    if (!requestAnswer) throw new Error('This template needs an answer to a mail merge prompt.');
+    const named = (['FirstName', 'LastName'] as const).map((key) => recipientText(record.values.get(record.mapping[key] ?? '') ?? '').trim())
+      .filter(Boolean).join(' ');
+    const answer = await requestAnswer({ prompt: field.prompt, once: field.once, defaultText: field.defaultText ?? last ?? '',
+      recipientNumber: record.number, recipientLabel: named });
+    if (invalidXmlText.test(answer)) throw new Error('The answer contains characters that Word cannot store.');
+    lastAnswers.set(field, answer);
+    return answer;
+  };
+
   async function build(plan: MergeDocumentPlan): Promise<ArrayBuffer> {
+    // Evaluate body prompts before any headers or footers that refer to the answers.
+    if (main) zip.file(main.path, await mergeStory(main, plan, ask));
     for (const story of stories) {
-      zip.file(story.path, mergeStory(story, (index) => story.main ? plan.body[index] : plan.first));
+      if (story !== main) zip.file(story.path, await mergeStory(story, plan, ask));
     }
     return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
   }
   const nameForRow = (index: number) => archiveName(documentName(title).slice(0, 120) + ' - ' + (index + 1), '.docx');
   if (selectedRow !== undefined) {
     if (!recipients.rows[selectedRow]) throw new Error('Choose a recipient from the preview.');
-    const { document } = planDocument(recipients, mapping, selectedRow, 1, main, hasOtherStories);
+    const { document } = await planDocument(recipients, mapping, selectedRow, 1, main, hasOtherStories, ask);
     if (!document) throw new Error('The template’s record rules produce no document for the selected recipient.');
     return { kind: 'docx', name: nameForRow(selectedRow), file: new Blob([await build(document)], { type: DOCX }) };
   }
@@ -579,7 +677,7 @@ export async function mergeDocuments(
   let sequence = 1;
   for (let index = 0; index < recipients.rows.length;) {
     const start = index;
-    const plan = planDocument(recipients, mapping, start, sequence, main, hasOtherStories);
+    const plan = await planDocument(recipients, mapping, start, sequence, main, hasOtherStories, ask);
     index = plan.next;
     if (!plan.document) continue;
     if (++count > 500) throw new Error(batchLimit);

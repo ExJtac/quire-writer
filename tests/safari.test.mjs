@@ -272,6 +272,27 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   assert.match(labelXml, /Ada[\s\S]*London/);
   await click('#merge-close');
 
+  await click(`${page} .superdoc-fragment`);
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
+  await click('#merge-prompts > summary');
+  await execute(() => { document.querySelector('#merge-prompt-text').value = 'What is the meeting room?'; });
+  await click('#merge-prompt-insert');
+  await expect.poll(() => read(page)).toContain('«Fill in»');
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
+  await execute(() => { window.savedWordCopy = undefined; });
+  await click('#merge-one');
+  await expect.poll(() => read('#merge-answer-question')).toBe('What is the meeting room?');
+  await execute(() => { document.querySelector('#merge-answer-value').value = 'Conference room A'; });
+  await click('#merge-answer-dialog button[value="continue"]');
+  const prompted = await wordDownload('Project brief - 1.docx');
+  const promptedXml = await prompted.file('word/document.xml').async('string');
+  assert.match(promptedXml, /Conference room A/);
+  assert.match(promptedXml, />Ada<\/w:t>/);
+  assert.doesNotMatch(promptedXml, /FILLIN/);
+  await click('#merge-close');
+
   const fixture = await signedVbaFixture(labels);
   await supplyFile('#file-input', 'Macro review.docm', macroDocumentMime, await labels.generateAsync({ type: 'base64' }));
   await expect.poll(() => read('#doc-name', 'value')).toBe('Macro review');

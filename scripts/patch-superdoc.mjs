@@ -30,6 +30,7 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const conditionalMergeToken = '\tif (!["IF", "MERGEFIELD"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
   const recordMergeToken = '\tif (!["IF", "MERGEFIELD", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF", "SKIPIF"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
   const mergeAwareToken = recordMergeToken.replace('"IF",', '"ADDRESSBLOCK", "GREETINGLINE", "IF",');
+  const promptAwareToken = mergeAwareToken.replace('"IF",', '"ASK", "FILLIN", "REF", "SET", "IF",');
   const fieldPainter = 'function sequenceFieldNodeToRun(params) {';
   if (!patched.includes(sequenceAndMerge)) {
     assert.equal(patched.split(sequence).length, 2, `Field importer changed in ${name}.`);
@@ -39,25 +40,29 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const patchedEnd = patched.indexOf('\nfunction readObjectAttr', patchedStart);
   assert(patchedStart >= 0 && patchedEnd > patchedStart, `Sequence field painter changed in ${name}.`);
   const actualPainter = patched.slice(patchedStart, patchedEnd);
-  if (!actualPainter.includes(mergeAwareToken)) {
-    const previous = [recordMergeToken, conditionalMergeToken, legacyMergeToken, token].find((value) => actualPainter.includes(value));
+  if (!actualPainter.includes(promptAwareToken)) {
+    const previous = [mergeAwareToken, recordMergeToken, conditionalMergeToken, legacyMergeToken, token].find((value) => actualPainter.includes(value));
     assert(previous && actualPainter.split(previous).length === 2, `Sequence field painter token changed in ${name}.`);
-    patched = patched.slice(0, patchedStart) + actualPainter.replace(previous, mergeAwareToken) + patched.slice(patchedEnd);
+    patched = patched.slice(0, patchedStart) + actualPainter.replace(previous, promptAwareToken) + patched.slice(patchedEnd);
   }
 
   // Preserve nested instruction runs for IF fields. They are siblings of the
   // surrounding instruction runs in Word, not part of the cached result.
   const conditionalCases = '\t\tcase "IF":\n' + sequenceAndMerge;
   const correspondenceCases = '\t\tcase "ADDRESSBLOCK":\n\t\tcase "GREETINGLINE":\n' + conditionalCases;
+  const promptCases = '\t\tcase "ASK":\n\t\tcase "FILLIN":\n\t\tcase "SET":\n' + correspondenceCases;
+  const outsideCache = 'parentField && !parentField.afterSeparate && extractFieldKeyword(parentField.instrText) === "IF"';
+  const nestedMerge = 'parentField && !parentField.afterSeparate && ["IF", "SET", "NEXTIF", "SKIPIF"].includes(extractFieldKeyword(parentField.instrText))';
   const headerConditional = '\t\t\tif (fieldInfo && ["IF", "MERGEFIELD"].includes(fieldInfo.fieldType)) {';
   const headerCorrespondence = headerConditional.replace('"IF",', '"ADDRESSBLOCK", "GREETINGLINE", "IF",');
+  const headerPrompts = headerCorrespondence.replace('"IF",', '"ASK", "FILLIN", "SET", "IF",');
   const conditionalEdits = [
     [sequenceAndMerge, conditionalCases],
     [
       '\t\t\tlet outputNodes = rawCollectedNodes;\n',
       [
         '\t\t\tconst parentField = currentFieldStack.at(-1);',
-        '\t\t\tif (parentField && !parentField.afterSeparate && extractFieldKeyword(parentField.instrText) === "IF") {',
+        `\t\t\tif (${nestedMerge}) {`,
         '\t\t\t\tparentField.instructionTokens.push({ type: "field", nodes: rawCollectedNodes });',
         '\t\t\t\trawCollectedNodesStack.at(-1).push(...rawCollectedNodes);',
         '\t\t\t\treturn;',
@@ -71,7 +76,7 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
       [
         '\t\tif (node.name === "w:fldSimple") {',
         '\t\t\tconst parentField = currentFieldStack.at(-1);',
-        '\t\t\tif (parentField && !parentField.afterSeparate && extractFieldKeyword(parentField.instrText) === "IF") {',
+        `\t\t\tif (${nestedMerge}) {`,
         '\t\t\t\tparentField.instructionTokens.push({ type: "field", nodes: [rawNode] });',
         '\t\t\t\tcaptureRawNodeForCurrentField(rawNode, capturedRawNodes, rawSourceToken);',
         '\t\t\t\treturn;',
@@ -82,7 +87,7 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
     [
       '\t\t\tconst complexFieldPreprocessor = fieldInfo ? getHeaderFooterFieldPreprocessor(fieldInfo.fieldType) : null;',
       [
-        headerCorrespondence,
+        headerPrompts,
         '\t\t\t\tprocessedNodes.push(...preProcessNodesForFldChar(nodes.slice(i$1, fieldInfo.endIndex + 1)).processedNodes);',
         '\t\t\t\ti$1 = fieldInfo.endIndex + 1;',
         '\t\t\t\tcontinue;',
@@ -110,18 +115,21 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
       ].join('\n'),
     ],
   ];
+  patched = patched.replaceAll(outsideCache, nestedMerge);
+  patched = patched.replace(headerCorrespondence, headerPrompts);
   for (const [before, after] of conditionalEdits) {
     if (patched.includes(after)) continue;
-    if (after.includes(headerCorrespondence) && patched.includes(headerConditional)) {
-      patched = patched.replace(headerConditional, headerCorrespondence);
+    if (after.includes(headerPrompts) && patched.includes(headerConditional)) {
+      patched = patched.replace(headerConditional, headerPrompts);
       continue;
     }
     assert.equal(patched.split(before).length, 2, `Conditional field importer changed in ${name}.`);
     patched = patched.replace(before, after);
   }
-  if (!patched.includes(correspondenceCases)) {
-    assert.equal(patched.split(conditionalCases).length, 2, `Correspondence field importer changed in ${name}.`);
-    patched = patched.replace(conditionalCases, correspondenceCases);
+  if (!patched.includes(promptCases)) {
+    const previous = patched.includes(correspondenceCases) ? correspondenceCases : conditionalCases;
+    assert.equal(patched.split(previous).length, 2, `Merge field importer changed in ${name}.`);
+    patched = patched.replace(previous, promptCases);
   }
   const sequenceExportStart = patched.indexOf('var XML_NODE_NAME$12 = "sd:sequenceField";');
   const sequenceExportEnd = patched.indexOf('function buildResultContentNodes', sequenceExportStart);
