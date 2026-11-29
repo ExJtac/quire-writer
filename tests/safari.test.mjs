@@ -31,7 +31,7 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   async function command(method, path, body, timeout = 30_000) {
     const response = await fetch(`http://${host}:${driverPort}${path}`, {
       method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
-    });
+    }).catch((cause) => { throw new Error(`SafariDriver ${method} ${path} failed: ${cause.message}`, { cause }); });
     const { value } = await response.json();
     if (!response.ok) throw new Error(`${method} ${path}: ${value?.message ?? response.status}`);
     return value;
@@ -60,7 +60,8 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   const read = (selector, property = 'textContent') => execute((selector, property) => document.querySelector(selector)?.[property], selector, property);
   async function click(selector) {
     const element = await command('POST', `${session}/element`, { using: 'css selector', value: selector });
-    await command('POST', `${session}/element/${element[elementKey]}/click`, {});
+    await command('POST', `${session}/element/${element[elementKey]}/click`, {})
+      .catch((cause) => { throw new Error(`Could not click ${selector}: ${cause.message}`, { cause }); });
   }
   async function supplyFile(selector, name, type, base64) {
     await execute((selector, name, type, base64) => {
@@ -100,17 +101,17 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     }, { once: true });
     player.before(play);
   });
-  await click('#safari-test-play');
   try {
+    await expect.poll(() => read('video', 'videoWidth'), { timeout: 12_000 }).toBe(48);
+    await click('#safari-test-play');
     await expect.poll(() => read('video', 'currentTime'), { timeout: 12_000 }).toBeGreaterThan(0.05);
-    assert.equal(await read('video', 'videoWidth'), 48);
   } catch (error) {
     const media = await execute(() => {
       const player = document.querySelector('#attachment-preview video');
       return { readyState: player.readyState, networkState: player.networkState, width: player.videoWidth,
         supported: player.canPlayType('video/webm; codecs="vp8"'), code: player.error?.code, message: player.error?.message,
         playError: window.previewPlayError, status: document.querySelector('#attachment-preview-status').textContent };
-    });
+    }).catch((diagnosticError) => ({ diagnosticError: diagnosticError.message }));
     t.diagnostic(`Safari media diagnostics ${JSON.stringify(media)}`);
     throw error;
   }

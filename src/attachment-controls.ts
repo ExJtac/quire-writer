@@ -65,10 +65,38 @@ export function bindAttachments(dialog: HTMLDialogElement) {
 
   function clearPreview(): void {
     previewRevision += 1;
+    const media = preview.querySelector<HTMLMediaElement>('audio, video');
+    if (media) {
+      media.pause();
+      media.removeAttribute('src');
+      media.load();
+    }
     preview.replaceChildren();
     previewStatus.textContent = '';
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = undefined;
+  }
+
+  function streamWebmPreview(media: HTMLVideoElement, bytes: ArrayBuffer, revision: number, unavailable: () => void): void {
+    const source = new MediaSource();
+    source.addEventListener('sourceopen', () => {
+      if (revision !== previewRevision) return;
+      try {
+        const buffer = source.addSourceBuffer('video/webm');
+        buffer.addEventListener('error', unavailable, { once: true });
+        buffer.addEventListener('updateend', () => {
+          if (revision === previewRevision && source.readyState === 'open') source.endOfStream();
+        }, { once: true });
+        buffer.appendBuffer(bytes);
+      } catch {
+        unavailable();
+      }
+    }, { once: true });
+    media.addEventListener('error', unavailable, { once: true });
+    const streamUrl = URL.createObjectURL(source);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = streamUrl;
+    media.src = streamUrl;
   }
 
   async function showPreview(attachment: Attachment): Promise<void> {
@@ -95,10 +123,26 @@ export function bindAttachments(dialog: HTMLDialogElement) {
         media.preload = 'metadata';
         if (media instanceof HTMLVideoElement) media.playsInline = true;
       }
-      media.addEventListener('error', () => {
+      const unavailable = () => {
         if (revision === previewRevision) previewStatus.textContent = 'Preview unavailable. Download the original file to open it.';
+      };
+      const blob = new Blob([bytes], { type: format.mime });
+      media.addEventListener('error', async () => {
+        if (revision !== previewRevision) return;
+        // WebKit can decode WebM through MediaSource when it rejects the same file as a Blob URL.
+        if (format.mime !== 'video/webm' || !(media instanceof HTMLVideoElement) ||
+            typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported(format.mime)) {
+          unavailable();
+          return;
+        }
+        try {
+          const streamBytes = await blob.arrayBuffer();
+          if (revision === previewRevision) streamWebmPreview(media, streamBytes, revision, unavailable);
+        } catch {
+          unavailable();
+        }
       }, { once: true });
-      previewUrl = URL.createObjectURL(new Blob([bytes], { type: format.mime }));
+      previewUrl = URL.createObjectURL(blob);
       media.src = previewUrl;
       preview.append(media);
     } catch (error) {

@@ -2,6 +2,8 @@
 
 Quire Writer is an open-source word processor for Word files. The browser and desktop applications share an editor and can work with local drafts offline. Browser drafts are stored in IndexedDB for the site that opened them.
 
+Download free desktop builds for Windows, macOS, and Linux from [GitHub Releases](https://github.com/ExJtac/quire-writer/releases).
+
 ## Run from source
 
 Use the Node version in `.nvmrc`.
