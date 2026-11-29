@@ -167,16 +167,22 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
       document.addEventListener(event, ({ target }) => {
         if (!(target instanceof HTMLVideoElement) || !target.closest('#attachment-preview')) return;
         report({ event, width: target.videoWidth, time: target.currentTime, code: target.error?.code, message: target.error?.message });
-        if (event === 'loadedmetadata') {
-          target.muted = true;
-          target.play().catch((error) => report({ event: 'play-rejected', message: String(error) }));
-        }
       }, true);
     }
+    document.addEventListener('click', (event) => {
+      const video = event.target.closest('#attachment-preview video');
+      if (!video || !event.isTrusted) return;
+      event.preventDefault();
+      report({ event: 'play-click', activated: navigator.userActivation?.isActive });
+      video.play().catch((error) => report({ event: 'play-rejected', message: String(error) }));
+    }, true);
   });
   const video = controls.get('/recording.webm').bytes;
   try {
     await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
+    await expect.poll(() => mediaEvents.some(({ event, width }) => event === 'loadedmetadata' && width === 48),
+      { timeout: 12_000, message: 'Safari should read the attached WebM video dimensions' }).toBe(true);
+    await click('#attachment-preview video');
     await expect.poll(() => mediaEvents.some(({ event, width, time }) => event === 'timeupdate' && width === 48 && time > 0.05),
       { timeout: 12_000, message: 'Safari should decode and play the original WebM attachment' }).toBe(true);
     await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
