@@ -296,6 +296,21 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click(`${page} .superdoc-fragment`);
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
+  await click('#merge-barcode > summary');
+  await click('#barcode-insert');
+  await expect.poll(() => read(page)).toContain('«Barcode: First name»');
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
+  await click('#merge-one');
+  const barcodeDocument = await wordDownload('Project brief - 1.docx');
+  const barcodeXml = await barcodeDocument.file('word/document.xml').async('string');
+  assert.match(barcodeXml, /DISPLAYBARCODE "Ada" QR/);
+  assert.equal(barcodeDocument.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 1);
+  await click('#merge-close');
+
+  await click(`${page} .superdoc-fragment`);
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
   await click('#merge-prompts > summary');
   await execute(() => { document.querySelector('#merge-prompt-text').value = 'What is the meeting room?'; });
   await click('#merge-prompt-insert');

@@ -1,6 +1,7 @@
 import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeDestination, type MergeFieldOptions,
   type MergeInsertion, type MergePicture } from './mail-merge';
 import { mergeComparisons, type MergeComparison, type MergeCondition } from './merge-condition';
+import { barcodeTypes, type BarcodeType } from './merge-barcode';
 import { previewCorrespondence, type CorrespondenceInsertion } from './merge-correspondence';
 import { wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
@@ -89,6 +90,15 @@ export const mailMergeMarkup = `
           <label>Greeting for a missing name <input id="merge-greeting-alternate" type="text" maxlength="240" value="Hello,"></label>
           <p class="dialog-hint" id="merge-greeting-result"></p>
           <div class="merge-control"><button type="button" id="merge-insert-greeting">Insert greeting line</button></div>
+        </details>
+        <details class="merge-options-group" id="merge-barcode">
+          <summary>Barcodes</summary>
+          <div class="merge-control">
+            <label>Barcode column <select id="barcode-column"></select></label>
+            <label>Barcode type <select id="barcode-type"></select></label>
+          </div>
+          <label><input type="checkbox" id="barcode-text"> Print the value below the barcode</label>
+          <div class="merge-control"><button type="button" id="barcode-insert">Insert barcode field</button></div>
         </details>
         <details class="merge-options-group">
           <summary>Filter and sort recipients</summary>
@@ -200,6 +210,12 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const directoryLast = dialog.querySelector<HTMLInputElement>('#directory-last')!;
   const directorySave = dialog.querySelector<HTMLButtonElement>('#directory-save')!;
   const directoryTemplate = dialog.querySelector<HTMLButtonElement>('#directory-template')!;
+  const barcodePanel = dialog.querySelector<HTMLDetailsElement>('#merge-barcode')!;
+  const barcodeColumn = dialog.querySelector<HTMLSelectElement>('#barcode-column')!;
+  const barcodeType = dialog.querySelector<HTMLSelectElement>('#barcode-type')!;
+  const barcodeText = dialog.querySelector<HTMLInputElement>('#barcode-text')!;
+  const barcodeInsert = dialog.querySelector<HTMLButtonElement>('#barcode-insert')!;
+  for (const [value, label] of Object.entries(barcodeTypes)) barcodeType.add(new Option(label, value));
   const close = dialog.querySelector<HTMLButtonElement>('#merge-close')!;
   const instructions = count.textContent;
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -350,10 +366,11 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     options.hidden = !recipients;
     field.replaceChildren();
     ruleField.replaceChildren();
+    barcodeColumn.replaceChildren();
     filter.replaceChildren(new Option('Any column', ''));
     sort.replaceChildren(new Option('Source order', ''));
     for (const name of recipients?.columns ?? []) {
-      for (const control of [field, ruleField, filter, sort]) control.add(new Option(name, name));
+      for (const control of [field, ruleField, barcodeColumn, filter, sort]) control.add(new Option(name, name));
     }
     search.value = '';
     order.value = 'ascending';
@@ -377,6 +394,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
     directoryFirst.disabled = directoryLast.disabled = directorySave.disabled = directoryTemplate.disabled = all.disabled;
     single.disabled = locked || !visible?.rows[recipient.valueAsNumber - 1];
+    barcodeColumn.disabled = barcodeType.disabled = barcodeText.disabled = barcodeInsert.disabled = locked;
     labels.lock(locked);
     envelopes.lock(locked);
     prompts.lock(locked);
@@ -562,6 +580,8 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   }
   insertAddress.addEventListener('click', () => insertField(address()));
   insertGreeting.addEventListener('click', () => insertField(greeting()));
+  barcodeInsert.addEventListener('click', () => insertField({ kind: 'MERGEBARCODE', column: barcodeColumn.value,
+    code: barcodeType.value as BarcodeType, showText: barcodeText.checked }));
   single.addEventListener('click', () => exportRecipients(recipient.valueAsNumber - 1));
   all.addEventListener('click', () => exportRecipients());
   directorySave.addEventListener('click', () => {
@@ -588,6 +608,9 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       recordOptions.open = false;
       directoryPanel.open = false;
       directoryFirst.value = directoryLast.value = '';
+      barcodePanel.open = false;
+      barcodeType.value = 'QR';
+      barcodeText.checked = false;
       correspondence.open = matching.open = false;
       addressCountry.checked = true;
       greetingName.value = 'first';

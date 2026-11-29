@@ -31,6 +31,7 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const recordMergeToken = '\tif (!["IF", "MERGEFIELD", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF", "SKIPIF"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
   const mergeAwareToken = recordMergeToken.replace('"IF",', '"ADDRESSBLOCK", "GREETINGLINE", "IF",');
   const promptAwareToken = mergeAwareToken.replace('"IF",', '"ASK", "FILLIN", "REF", "SET", "IF",');
+  const barcodeAwareToken = promptAwareToken.replace('"IF",', '"MERGEBARCODE", "IF",');
   const fieldPainter = 'function sequenceFieldNodeToRun(params) {';
   if (!patched.includes(sequenceAndMerge)) {
     assert.equal(patched.split(sequence).length, 2, `Field importer changed in ${name}.`);
@@ -40,10 +41,10 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const patchedEnd = patched.indexOf('\nfunction readObjectAttr', patchedStart);
   assert(patchedStart >= 0 && patchedEnd > patchedStart, `Sequence field painter changed in ${name}.`);
   const actualPainter = patched.slice(patchedStart, patchedEnd);
-  if (!actualPainter.includes(promptAwareToken)) {
-    const previous = [mergeAwareToken, recordMergeToken, conditionalMergeToken, legacyMergeToken, token].find((value) => actualPainter.includes(value));
+  if (!actualPainter.includes(barcodeAwareToken)) {
+    const previous = [promptAwareToken, mergeAwareToken, recordMergeToken, conditionalMergeToken, legacyMergeToken, token].find((value) => actualPainter.includes(value));
     assert(previous && actualPainter.split(previous).length === 2, `Sequence field painter token changed in ${name}.`);
-    patched = patched.slice(0, patchedStart) + actualPainter.replace(previous, promptAwareToken) + patched.slice(patchedEnd);
+    patched = patched.slice(0, patchedStart) + actualPainter.replace(previous, barcodeAwareToken) + patched.slice(patchedEnd);
   }
 
   // Preserve nested instruction runs for IF fields. They are siblings of the
@@ -51,11 +52,13 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const conditionalCases = '\t\tcase "IF":\n' + sequenceAndMerge;
   const correspondenceCases = '\t\tcase "ADDRESSBLOCK":\n\t\tcase "GREETINGLINE":\n' + conditionalCases;
   const promptCases = '\t\tcase "ASK":\n\t\tcase "FILLIN":\n\t\tcase "SET":\n' + correspondenceCases;
+  const barcodeCases = '\t\tcase "MERGEBARCODE":\n' + promptCases;
   const outsideCache = 'parentField && !parentField.afterSeparate && extractFieldKeyword(parentField.instrText) === "IF"';
   const nestedMerge = 'parentField && !parentField.afterSeparate && ["IF", "SET", "NEXTIF", "SKIPIF"].includes(extractFieldKeyword(parentField.instrText))';
   const headerConditional = '\t\t\tif (fieldInfo && ["IF", "MERGEFIELD"].includes(fieldInfo.fieldType)) {';
   const headerCorrespondence = headerConditional.replace('"IF",', '"ADDRESSBLOCK", "GREETINGLINE", "IF",');
   const headerPrompts = headerCorrespondence.replace('"IF",', '"ASK", "FILLIN", "SET", "IF",');
+  const headerBarcode = headerPrompts.replace('"IF",', '"MERGEBARCODE", "IF",');
   const conditionalEdits = [
     [sequenceAndMerge, conditionalCases],
     [
@@ -87,7 +90,7 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
     [
       '\t\t\tconst complexFieldPreprocessor = fieldInfo ? getHeaderFooterFieldPreprocessor(fieldInfo.fieldType) : null;',
       [
-        headerPrompts,
+        headerBarcode,
         '\t\t\t\tprocessedNodes.push(...preProcessNodesForFldChar(nodes.slice(i$1, fieldInfo.endIndex + 1)).processedNodes);',
         '\t\t\t\ti$1 = fieldInfo.endIndex + 1;',
         '\t\t\t\tcontinue;',
@@ -116,20 +119,21 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
     ],
   ];
   patched = patched.replaceAll(outsideCache, nestedMerge);
-  patched = patched.replace(headerCorrespondence, headerPrompts);
+  patched = patched.replace(headerCorrespondence, headerBarcode).replace(headerPrompts, headerBarcode);
   for (const [before, after] of conditionalEdits) {
     if (patched.includes(after)) continue;
-    if (after.includes(headerPrompts) && patched.includes(headerConditional)) {
-      patched = patched.replace(headerConditional, headerPrompts);
+    if (after.includes(headerBarcode) && patched.includes(headerConditional)) {
+      patched = patched.replace(headerConditional, headerBarcode);
       continue;
     }
     assert.equal(patched.split(before).length, 2, `Conditional field importer changed in ${name}.`);
     patched = patched.replace(before, after);
   }
-  if (!patched.includes(promptCases)) {
-    const previous = patched.includes(correspondenceCases) ? correspondenceCases : conditionalCases;
+  if (!patched.includes(barcodeCases)) {
+    const previous = [promptCases, correspondenceCases, conditionalCases].find((value) => patched.includes(value));
+    assert(previous, `Merge field importer changed in ${name}.`);
     assert.equal(patched.split(previous).length, 2, `Merge field importer changed in ${name}.`);
-    patched = patched.replace(previous, promptCases);
+    patched = patched.replace(previous, barcodeCases);
   }
   const sequenceExportStart = patched.indexOf('var XML_NODE_NAME$12 = "sd:sequenceField";');
   const sequenceExportEnd = patched.indexOf('function buildResultContentNodes', sequenceExportStart);

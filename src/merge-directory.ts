@@ -57,8 +57,15 @@ function identityPool() {
   };
 }
 
-function directoryIdentities(sources: Document[]) {
+export function drawingIdAllocator(sources: Document[]): () => string {
   const drawingIds = identityPool();
+  for (const source of sources) {
+    for (const node of source.getElementsByTagNameNS(drawing, 'docPr')) drawingIds.reserve(node.getAttribute('id') ?? '');
+  }
+  return () => drawingIds.claim(String);
+}
+
+function directoryIdentities(sources: Document[], nextDrawingId: () => string) {
   const bookmarkIds = identityPool();
   const bookmarkNames = identityPool();
   const controlIds = identityPool();
@@ -69,7 +76,6 @@ function directoryIdentities(sources: Document[]) {
   const hex = (value: number) => value.toString(16).padStart(8, '0').toUpperCase();
   function controlId(node: Element): boolean { return Boolean(node.parentElement && isWord(node.parentElement, 'sdtPr')); }
   for (const source of sources) {
-    for (const node of source.getElementsByTagNameNS(drawing, 'docPr')) drawingIds.reserve(node.getAttribute('id') ?? '');
     for (const node of source.getElementsByTagNameNS(word, 'bookmarkStart')) {
       bookmarkIds.reserve(wordId(node));
       bookmarkNames.reserve(name(node));
@@ -88,7 +94,7 @@ function directoryIdentities(sources: Document[]) {
     const remappedNames = new Map<string, string>();
     const ends = new Set(nodes.filter((node) => isWord(node, 'bookmarkEnd')).map(wordId));
     for (const node of nodes) {
-      if (node.namespaceURI === drawing && node.localName === 'docPr') node.setAttribute('id', drawingIds.claim(number));
+      if (node.namespaceURI === drawing && node.localName === 'docPr') node.setAttribute('id', nextDrawingId());
       if (isWord(node, 'id') && controlId(node)) node.setAttributeNS(word, 'w:val', controlIds.claim(number));
       if (isWord(node, 'p')) {
         for (const key of ['paraId', 'textId']) {
@@ -122,13 +128,13 @@ function directoryIdentities(sources: Document[]) {
 }
 
 export function directoryBody(
-  source: Document, parts: Document[], remapFields: (blocks: Element[], names: ReadonlyMap<string, string>) => void,
+  source: Document, parts: Document[], nextDrawingId: () => string, remapFields: (blocks: Element[], names: ReadonlyMap<string, string>) => void,
 ) {
   const result = source.cloneNode(true) as Document;
   const output = documentBody(result);
   const section = [...output.children].find((element) => isWord(element, 'sectPr')) ?? null;
   for (const child of [...output.children]) if (child !== section) child.remove();
-  const renewIds = directoryIdentities(parts);
+  const renewIds = directoryIdentities(parts, nextDrawingId);
   const serializer = new XMLSerializer();
   const encoder = new TextEncoder();
   let bucket: Element | undefined;

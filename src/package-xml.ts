@@ -38,6 +38,17 @@ export function setContentType(manifest: Document, path: string, type: string): 
   if (!existing) manifest.documentElement.append(part);
 }
 
+export function ensureDefaultContentType(manifest: Document, extension: string, type: string): boolean {
+  const defaults = manifest.getElementsByTagNameNS(contentNamespace, 'Default');
+  const existing = [...defaults].find((element) => element.getAttribute('Extension')?.toLowerCase() === extension);
+  if (existing) return existing.getAttribute('ContentType') === type;
+  const entry = manifest.createElementNS(contentNamespace, 'Default');
+  entry.setAttribute('Extension', extension);
+  entry.setAttribute('ContentType', type);
+  manifest.documentElement.insertBefore(entry, manifest.getElementsByTagNameNS(contentNamespace, 'Override')[0] ?? null);
+  return true;
+}
+
 export function writeXml(zip: JSZip, path: string, xml: Document): void {
   zip.file(path, new XMLSerializer().serializeToString(xml));
 }
@@ -53,13 +64,21 @@ export async function readRelationships(zip: JSZip, owner: string): Promise<Docu
   );
 }
 
-export function addRelationship(parts: Document, type: string, target: string): void {
+export function appendRelationships(parts: Document) {
   const used = new Set([...parts.documentElement.children].map((part) => part.getAttribute('Id')));
   let index = 1;
-  while (used.has('rId' + index)) index += 1;
-  const edge = parts.createElementNS(relationshipNamespace, 'Relationship');
-  edge.setAttribute('Id', 'rId' + index);
-  edge.setAttribute('Type', type);
-  edge.setAttribute('Target', target);
-  parts.documentElement.append(edge);
+  return (type: string, target: string): string => {
+    while (used.has('rId' + index)) index += 1;
+    const id = 'rId' + index++;
+    const edge = parts.createElementNS(relationshipNamespace, 'Relationship');
+    edge.setAttribute('Id', id);
+    edge.setAttribute('Type', type);
+    edge.setAttribute('Target', target);
+    parts.documentElement.append(edge);
+    return id;
+  };
+}
+
+export function addRelationship(parts: Document, type: string, target: string): void {
+  appendRelationships(parts)(type, target);
 }

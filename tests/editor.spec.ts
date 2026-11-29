@@ -930,6 +930,87 @@ test('groups recipients in an imported Word label table using Next and Next If',
   expect(labels).toEqual([['Ada1', '', ''], ['Ben2', 'Cam3', 'Dan4'], ['Eli5', '', '']]);
 });
 
+test('authors a native Word barcode field and embeds only each recipient’s barcode in the merged DOCX', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Event badges');
+  const csv = { name: 'badges.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Ticket URL\nhttps://example.test/ticket/ada\nhttps://example.test/ticket/lin') };
+  let merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  await merge.getByText('Barcodes', { exact: true }).click();
+  await merge.getByRole('button', { name: 'Insert barcode field' }).click();
+  await expect(editable(page)).toContainText('«Barcode: Ticket URL»');
+  const template = await captureDocx(page, info, 'barcode-template.docx');
+  expect(await template.file('word/document.xml')!.async('string')).toMatch(/MERGEBARCODE &quot;Ticket URL&quot; QR/);
+  await openFile(page, 'Barcode template.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  await expect(editable(page)).toContainText('«Barcode: Ticket URL»');
+  merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await downloading).saveAs(info.outputPath('barcodes.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('barcodes.zip')));
+  const rendered = [];
+  for (const [index, recipient] of ['ada', 'lin'].entries()) {
+    const bytes = await archive.file(`Barcode template - ${index + 1}.docx`)!.async('nodebuffer');
+    const result = await JSZip.loadAsync(bytes);
+    const body = await result.file('word/document.xml')!.async('string');
+    expect(body).toContain(`DISPLAYBARCODE "https://example.test/ticket/${recipient}" QR`);
+    expect(body).not.toMatch(/MERGEBARCODE/);
+    const images = result.file(/^word\/media\/quire-barcode-[^/]+\.png$/);
+    expect(images).toHaveLength(1);
+    const relations = await result.file('word/_rels/document.xml.rels')!.async('string');
+    expect(relations).toContain('Target="' + images[0].name.slice(5) + '"');
+    expect(await result.file('[Content_Types].xml')!.async('string')).toContain('Extension="png" ContentType="image/png"');
+    const png = await images[0].async('nodebuffer');
+    expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    rendered.push(png);
+    if (!index) {
+      const path = info.outputPath('barcode-ada.docx');
+      await writeFile(path, bytes);
+    }
+  }
+  expect(rendered[0]).not.toEqual(rendered[1]);
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Barcode Ada.docx', await readFile(info.outputPath('barcode-ada.docx')));
+  await expect(page.locator('.superdoc-page img').first()).toBeVisible();
+  const reopened = await captureDocx(page, info, 'barcode-reopened.docx');
+  expect(await reopened.file('word/document.xml')!.async('string')).toContain('DISPLAYBARCODE');
+  expect(reopened.file(/^word\/media\/[^/]+\.png$/)).toHaveLength(1);
+});
+
+test('merges imported Code 39 and Code 128 fields into a directory and identifies invalid values', async ({ page }, info) => {
+  await openWorkspace(page);
+  const template = await captureDocx(page, info, 'linear-barcode-base.docx');
+  const xml = await template.file('word/document.xml')!.async('string');
+  const field = (instruction: string) => `<w:fldSimple w:instr="${instruction}"><w:r><w:t>Barcode</w:t></w:r></w:fldSimple>`;
+  const barcodes = '<w:p>' + field('MERGEBARCODE SKU CODE39 \\d \\t') + field('MERGEBARCODE Ticket CODE128 \\h 480 \\r 1') + '</w:p>';
+  template.file('word/document.xml', xml.replace(/(<w:body\b[^>]*>)[\s\S]*?(<w:sectPr\b)/, '$1' + barcodes + '$2'));
+  await openFile(page, 'Stock tags.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'stock.csv', mimeType: 'text/csv', buffer: Buffer.from('SKU,Ticket\nABC-1,0101\nABC-1,0202\ninvalid,0303'),
+  });
+  await merge.getByText('Directory merge', { exact: true }).click();
+  await merge.getByRole('button', { name: 'Save directory DOCX' }).click();
+  await expect(merge.getByRole('status')).toContainText('Recipient 3 needs a valid Code 39 value in “SKU”.');
+  await merge.getByLabel('Last recipient', { exact: true }).fill('2');
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save directory DOCX' }).click();
+  const path = info.outputPath('linear-barcode-directory.docx');
+  await (await downloading).saveAs(path);
+  const directory = await JSZip.loadAsync(await readFile(path));
+  const body = await directory.file('word/document.xml')!.async('string');
+  expect(body.match(/DISPLAYBARCODE "ABC-1" CODE39/g)).toHaveLength(2);
+  expect(body).toContain('DISPLAYBARCODE "0101" CODE128 \\h 480 \\r 1');
+  expect(body).toContain('DISPLAYBARCODE "0202" CODE128 \\h 480 \\r 1');
+  expect(body).not.toContain('0303');
+  expect(directory.file(/^word\/media\/quire-barcode-[^/]+\.png$/)).toHaveLength(3);
+  const ids = [...body.matchAll(/<wp:docPr id="([^"]+)"/g)].map((entry) => entry[1]);
+  expect(ids).toHaveLength(4);
+  expect(new Set(ids).size).toBe(4);
+});
+
 test('authors a Word directory template and merges a sorted recipient range into one document', async ({ page }, info) => {
   await openWorkspace(page);
   await blankDocument(page, 'Community directory');

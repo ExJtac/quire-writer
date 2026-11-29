@@ -269,7 +269,7 @@ test('desktop round-trips a Word 97–2003 template as an independent editable d
   }
 });
 
-test('desktop opens an Excel named range and saves recipient and directory DOCX files', { timeout: 45_000 }, async () => {
+test('desktop merges an Excel named range into recipient, directory, and barcode DOCX files', { timeout: 45_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-excel-'));
   let application;
   try {
@@ -319,6 +319,23 @@ test('desktop opens an Excel named range and saves recipient and directory DOCX 
     const body = await directory.file('word/document.xml').async('string');
     assert.match(body, />04875<\/w:t>[\s\S]*>02134<\/w:t>[\s\S]*>01512<\/w:t>/);
     assert.doesNotMatch(body, /MERGEFIELD/);
+    await merge.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+    await openMerge();
+    await merge.getByText('Barcodes', { exact: true }).click();
+    await merge.getByRole('combobox', { name: 'Barcode column', exact: true }).selectOption('Postal code');
+    await merge.getByRole('button', { name: 'Insert barcode field', exact: true }).click();
+    await expect(merge).not.toBeVisible();
+    await openMerge();
+    const barcodePath = join(temp, 'Barcode.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, barcodePath);
+    await merge.getByRole('button', { name: 'Save recipient DOCX', exact: true }).click();
+    await expect(merge.getByRole('status')).toHaveText('Recipient document exported.');
+    const barcode = await JSZip.loadAsync(await readFile(barcodePath));
+    assert.match(await barcode.file('word/document.xml').async('string'), /DISPLAYBARCODE "04875" QR/);
+    assert.equal(barcode.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 1);
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

@@ -8,7 +8,8 @@ import { comparisonFields, comparisonSource, conditionalSource, evaluateConditio
 } from './merge-condition';
 import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, type CorrespondenceField, type CorrespondenceInsertion,
 } from './merge-correspondence';
-import { directoryBody, setDirectoryTemplate, type DirectoryDestination } from './merge-directory';
+import { directoryBody, drawingIdAllocator, setDirectoryTemplate, type DirectoryDestination } from './merge-directory';
+import { barcodeImages, barcodeInstruction, parseBarcode, type BarcodeField, type BarcodeInsertion, type BarcodeValue } from './merge-barcode';
 import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { declaredBookmark, parseAssignment, parsePrompt, parseReference, promptFieldInstruction, referencedBookmark,
   type BookmarkAssignment, type BookmarkReference, type PromptField, type PromptInsertion, type RequestMergeAnswer,
@@ -48,14 +49,14 @@ export type MergeInsertion = { kind: 'field'; name: string; options: MergeFieldO
   { kind: 'mappedField'; field: WordMergeField; options: MergeFieldOptions } |
   { kind: 'conditional'; name: string; condition: MergeCondition } |
   { kind: Counter | 'NEXT' } |
-  { kind: ConditionalRule; name: string; condition: ComparisonOptions } | CorrespondenceInsertion | PromptInsertion;
+  { kind: ConditionalRule; name: string; condition: ComparisonOptions } | CorrespondenceInsertion | PromptInsertion | BarcodeInsertion;
 type MergeInstruction = MergeFieldOptions & { name: string; mapped?: WordMergeField };
 type ValueProgram = { kind: 'merge'; instruction: MergeInstruction } |
   { kind: 'conditional'; condition: ConditionalInstruction<ValueProgram> } | { kind: Counter } | CorrespondenceField |
   Extract<PromptField, { kind: 'FILLIN' }> | BookmarkReference;
 type RecordRule = { kind: 'NEXT' } | { kind: ConditionalRule; condition: ComparisonInstruction<ValueProgram> };
 type Binding = Extract<PromptField, { kind: 'ASK' }> | BookmarkAssignment<ValueProgram>;
-type MergeProgram = ValueProgram | RecordRule | Binding;
+type MergeProgram = ValueProgram | RecordRule | Binding | BarcodeField;
 const mergeKeywords = new Set(['MERGEFIELD', 'MERGEREC', 'MERGESEQ', 'ADDRESSBLOCK', 'GREETINGLINE', 'MERGEBARCODE', 'ASK', 'FILLIN', 'SET']);
 
 export async function readCsvRecipients(file: File): Promise<Recipients> {
@@ -140,6 +141,11 @@ export function mergeFieldAttributes(insertion: MergeInsertion) {
       return {
         instruction: correspondenceInstruction(insertion), instructionTokens: null, identifier: insertion.kind,
         resolvedNumber: insertion.kind === 'ADDRESSBLOCK' ? '«Address block»' : '«Greeting line»',
+      };
+    case 'MERGEBARCODE':
+      return {
+        instruction: barcodeInstruction(insertion), instructionTokens: null, identifier: insertion.kind,
+        resolvedNumber: `«Barcode: ${insertion.column}»`,
       };
     case 'FILLIN':
     case 'ASK':
@@ -251,8 +257,9 @@ function complexResult(field: OpenField, close: Element, program: MergeProgram):
   let inResult = false;
   for (let run = first.nextElementSibling; run && run !== last; run = run.nextElementSibling) {
     if (!inResult && ('condition' in program || program.kind === 'SET') && wordElement(run, 'fldSimple')) continue;
-    if (!wordElement(run, 'r') || [...run.children].some((child) =>
-      child.namespaceURI !== wordNamespace || !['rPr', 't', 'tab', 'br', 'instrText', 'fldChar'].includes(child.localName))) {
+    if (!wordElement(run, 'r') || [...run.children].some((child) => child.namespaceURI !== wordNamespace ||
+      (!['rPr', 't', 'tab', 'br', 'instrText', 'fldChar'].includes(child.localName) &&
+        !(inResult && program.kind === 'MERGEBARCODE' && child.localName === 'drawing')))) {
       throw new Error('A mail merge field spans unsupported document structure.');
     }
     if (run === separator) inResult = true;
@@ -288,7 +295,6 @@ function compileValue(raw: RawInstruction, bookmarks: ReadonlySet<string>): Valu
   if (bookmark) return parseReference(raw, bookmark);
   if (keyword === 'ADDRESSBLOCK' || keyword === 'GREETINGLINE') return parseCorrespondence(raw, keyword);
   if (keyword !== 'MERGEFIELD') {
-    if (keyword === 'MERGEBARCODE') throw new Error(`The template contains an unsupported ${keyword} merge field.`);
     if (usesMerge(raw, bookmarks)) throw new Error('A mail merge field is inside an unsupported Word instruction.');
     return undefined;
   }
@@ -299,6 +305,7 @@ function compileValue(raw: RawInstruction, bookmarks: ReadonlySet<string>): Valu
 
 function compileInstruction(raw: RawInstruction, bookmarks: ReadonlySet<string>): MergeProgram | undefined {
   const keyword = fieldKeyword(raw);
+  if (keyword === 'MERGEBARCODE') return parseBarcode(raw);
   if (keyword === 'ASK') return parsePrompt(raw, 'ASK');
   if (keyword === 'SET') return parseAssignment(raw, (nested) => compileValue(nested, bookmarks));
   if (keyword === 'NEXT') {
@@ -419,9 +426,9 @@ function parseXml(source: string): Document {
   return xml;
 }
 
-function writeField(xml: Document, field: Pick<Field, 'first' | 'last' | 'properties'>, value: string): void {
+function textRun(xml: Document, value: string, properties?: Element): Element {
   const run = xml.createElementNS(wordNamespace, 'w:r');
-  if (field.properties) run.append(field.properties.cloneNode(true));
+  if (properties) run.append(properties.cloneNode(true));
   for (const chunk of value.split(/(\r\n|\n|\r|\t)/)) {
     if (!chunk) continue;
     if (chunk === '\t') run.append(xml.createElementNS(wordNamespace, 'w:tab'));
@@ -433,7 +440,11 @@ function writeField(xml: Document, field: Pick<Field, 'first' | 'last' | 'proper
       run.append(text);
     }
   }
-  field.first.before(run);
+  return run;
+}
+
+function writeField(field: Pick<Field, 'first' | 'last'>, runs: Element[]): void {
+  field.first.before(...runs);
   for (let previous: Element | null = field.first; previous;) {
     const following: Element | null = previous.nextElementSibling;
     previous.remove();
@@ -456,13 +467,14 @@ function atPath(root: Element, path: number[]): Element {
 
 function columnsFor(program: MergeProgram): string[] {
   if (program.kind === 'merge') return program.instruction.mapped ? [] : [program.instruction.name];
+  if (program.kind === 'MERGEBARCODE') return [program.column];
   if (program.kind === 'SET') return expressionFields(program.value).flatMap(columnsFor);
   return 'condition' in program ? comparisonFields(program.condition).flatMap(columnsFor) : [];
 }
 
 type RecordValues = { number: number; sequence: number; values: Map<string, RecipientValue>; mapping: MergeMapping };
 type BookmarkValues = ReadonlyMap<string, () => Promise<string>>;
-type FieldValue = () => string | Promise<string>;
+type FieldValue = () => string | BarcodeValue | Promise<string>;
 type Ask = (field: PromptField, record: RecordValues) => Promise<string>;
 
 function isRecordRule(program: MergeProgram): program is RecordRule {
@@ -514,7 +526,10 @@ function resolveField(program: ValueProgram, record: RecordValues, bookmarks: Bo
   return value ? before + value + after : '';
 }
 
-function bindField(program: ValueProgram | Binding, record: RecordValues, bookmarks: BookmarkValues, ask: Ask) {
+function bindField(program: ValueProgram | Binding | BarcodeField, record: RecordValues, bookmarks: BookmarkValues, ask: Ask) {
+  if (program.kind === 'MERGEBARCODE') {
+    return { bookmarks, value: () => ({ field: program, data: recipientText(record.values.get(program.column) ?? ''), recipient: record.number }) };
+  }
   if (program.kind !== 'ASK' && program.kind !== 'SET') {
     return { bookmarks, value: () => resolveField(program, record, bookmarks, ask) };
   }
@@ -529,7 +544,7 @@ export function previewCondition(name: string, condition: MergeCondition, value:
   return evaluateConditional(parseConditional([' IF ', [name], conditionalSource(condition)], () => value), (result) => result);
 }
 
-async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Promise<Document> {
+async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask, drawBarcode: ReturnType<typeof barcodeImages>['draw']): Promise<Document> {
   const xml = story.xml.cloneNode(true) as Document;
   // Resolve all boundaries before changing any siblings in the cloned XML.
   const fields = story.fields.map(({ program, first, last, properties }) => ({
@@ -543,7 +558,8 @@ async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Prom
       bookmarks = bound.bookmarks;
       value = bound.value;
     }
-    writeField(xml, field, value ? await value() : '');
+    const result = value ? await value() : '';
+    writeField(field, typeof result === 'string' ? [textRun(xml, result, field.properties)] : await drawBarcode(story.path, xml, result));
   }
   return xml;
 }
@@ -691,12 +707,19 @@ export async function mergeDocuments(
   };
 
   async function build(plan: MergeDocumentPlan): Promise<ArrayBuffer> {
+    // Each recipient's Word package owns its document XML, barcode images and relationships.
+    const output = new JSZip();
+    Object.assign(output.files, zip.files);
+    const outputTypes = manifest.cloneNode(true) as Document;
+    const barcodes = barcodeImages(output, outputTypes, drawingIdAllocator(sources.map(({ xml }) => xml)));
     // Evaluate body prompts before any headers or footers that refer to the answers.
-    if (main) writeXml(zip, main.path, await mergeStory(main, plan, ask));
+    if (main) writeXml(output, main.path, await mergeStory(main, plan, ask, barcodes.draw));
     for (const story of stories) {
-      if (story !== main) writeXml(zip, story.path, await mergeStory(story, plan, ask));
+      if (story !== main) writeXml(output, story.path, await mergeStory(story, plan, ask, barcodes.draw));
     }
-    return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+    barcodes.finish();
+    writeXml(output, manifestPath, outputTypes);
+    return output.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
   }
   const nameForRow = (index: number) => archiveName(documentName(title).slice(0, 120) + ' - ' + (index + 1), '.docx');
   if (typeof destination === 'object' && destination.kind === 'directory') {
@@ -705,7 +728,10 @@ export async function mergeDocuments(
       throw new Error('Choose a directory range within the filtered and sorted recipients.');
     }
     const story = main!;
-    const combined = directoryBody(story.xml, sources.map(({ xml }) => xml), remapDirectoryFields);
+    const sourceParts = sources.map(({ xml }) => xml);
+    const nextDrawingId = drawingIdAllocator(sourceParts);
+    const barcodes = barcodeImages(zip, manifest, nextDrawingId);
+    const combined = directoryBody(story.xml, sourceParts, nextDrawingId, remapDirectoryFields);
     const selection = { ...recipients, rows: recipients.rows.slice(0, last) };
     let firstPlan: MergeDocumentPlan | undefined;
     let sequence = 1;
@@ -715,11 +741,13 @@ export async function mergeDocuments(
       if (!plan.document) continue;
       firstPlan ??= plan.document;
       sequence = plan.document.sequence;
-      combined.append(await mergeStory(story, plan.document, ask));
+      combined.append(await mergeStory(story, plan.document, ask, barcodes.draw));
     }
     if (!firstPlan) throw new Error('The template’s record rules produce no entries for this directory range.');
     writeXml(zip, story.path, combined.xml);
-    for (const other of stories) if (other !== story) writeXml(zip, other.path, await mergeStory(other, firstPlan, ask));
+    for (const other of stories) if (other !== story) writeXml(zip, other.path, await mergeStory(other, firstPlan, ask, barcodes.draw));
+    barcodes.finish();
+    writeXml(zip, manifestPath, manifest);
     return { kind: 'docx', name: archiveName(documentName(title).slice(0, 120) + ' - directory', '.docx'),
       file: await writeWordPackage(zip, 'docx') };
   }
