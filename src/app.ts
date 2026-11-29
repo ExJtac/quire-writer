@@ -9,7 +9,7 @@ import {
   styledDocument, wordFormats, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
-import { documentHasFocus, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
+import { documentCaretHasFocus, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
   type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
@@ -997,10 +997,11 @@ function onAction(action: string, button?: HTMLButtonElement): void {
 }
 
 app.querySelector('.quick-menu')!.addEventListener('mousedown', (event) => {
-  // The Document menu acts on the current editor selection. Keep it focused
-  // for pointer actions while leaving keyboard navigation to the native menu.
+  // Keep the insertion caret when a pointer opens the Document menu. Let the
+  // editor process blur normally when a range is selected for review.
   const mouse = event as MouseEvent;
-  if (mouse.button === 0 && current && documentHasFocus(current.view.engine)) mouse.preventDefault();
+  if (mouse.button === 0 && (editorHost.contains(document.activeElement) ||
+      (current && documentCaretHasFocus(current.view.engine)))) mouse.preventDefault();
 });
 app.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action], button[data-draft]');

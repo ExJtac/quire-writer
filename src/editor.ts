@@ -89,8 +89,9 @@ function presentationFor(engine: SuperDoc) {
   return documentId ? engine.getPresentationEditorForDocument(documentId) : null;
 }
 
-export function documentHasFocus(engine: SuperDoc): boolean {
-  return presentationFor(engine)?.getActiveEditor().view?.hasFocus() ?? false;
+export function documentCaretHasFocus(engine: SuperDoc): boolean {
+  const editor = presentationFor(engine)?.getActiveEditor();
+  return Boolean(editor?.state.selection.empty && editor.view?.hasFocus());
 }
 
 export function insertSectionBreak(engine: SuperDoc): void {
