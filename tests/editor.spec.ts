@@ -448,7 +448,9 @@ test('merges imported Word address blocks, greeting lines, and mapped fields usi
     ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
   const manifest = await template.file('[Content_Types].xml')!.async('string');
   template.file('[Content_Types].xml', manifest.replace('</Types>', '<Override PartName="/word/settings.xml"' +
-    ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>'));
+    ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
+    '<Override PartName="/word/selection.xml"' +
+    ' ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.mailMergeRecipientData+xml"/></Types>'));
   const relationships = await template.file('word/_rels/document.xml.rels')!.async('string');
   template.file('word/_rels/document.xml.rels', relationships.replace('</Relationships>', '<Relationship Id="rId990"' +
     ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>'));
@@ -459,12 +461,21 @@ test('merges imported Word address blocks, greeting lines, and mapped fields usi
       (name ? `<w:name w:val="${name}"/><w:mappedName w:val="Ignored by Word"/>` : '') + '</w:fieldMapData>';
   }).join('');
   template.file('word/settings.xml', settings + '<w:mailMerge><w:mainDocumentType w:val="formLetters"/>' +
-    `<w:dataType w:val="textFile"/><w:dataSource r:id="rId42"/><w:odso>${mapping}</w:odso></w:mailMerge></w:settings>`);
+    `<w:dataType w:val="textFile"/><w:dataSource r:id="rId42"/><w:odso>${mapping}` +
+    '<w:recipientData r:id="rId43"/></w:odso></w:mailMerge></w:settings>');
   template.file('word/_rels/settings.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
     '<Relationship Id="rId42" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource"' +
-    ' Target="https://example.invalid/private-recipients.csv" TargetMode="External"/></Relationships>');
+    ' Target="https://example.invalid/private-recipients.csv" TargetMode="External"/>' +
+    '<Relationship Id="rId43" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/recipientData"' +
+    ' Target="selection.xml"/></Relationships>');
+  const oldSelection = '<w:recipients xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:recipientData><w:active w:val="0"/><w:column w:val="0"/>' +
+    '<w:uniqueTag w:val="T2xkIHJlY2lwaWVudCBJRA=="/></w:recipientData></w:recipients>';
+  template.file('word/selection.xml', oldSelection);
   await openFile(page, 'Word letter.docx', await template.generateAsync({ type: 'nodebuffer' }));
   await expect(editable(page)).toContainText('«GreetingLine»');
+  const authoringCopy = await captureDocx(page, info, 'word-letter-authoring.docx');
+  expect(await authoringCopy.file('word/selection.xml')!.async('string')).toContain('T2xkIHJlY2lwaWVudCBJRA==');
   const merge = await openMailMerge(page);
   await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({ name: 'letter.csv', mimeType: 'text/csv', buffer: Buffer.from([
     'Given,Family,Line,Locality,Province,Code,Nation,Inbox,EmailAddress',
@@ -485,8 +496,12 @@ test('merges imported Word address blocks, greeting lines, and mapped fields usi
   expect(domestic).toContain('Contact: rina@example.com');
   expect(domestic).toContain('Literal: other@example.com');
   expect(domestic).not.toMatch(/USA|ADDRESSBLOCK|GREETINGLINE|MERGEFIELD/);
-  expect(await first.file('word/settings.xml')!.async('string')).not.toContain('<w:mailMerge');
-  expect(await first.file('word/_rels/settings.xml.rels')?.async('string') ?? '').not.toContain('private-recipients.csv');
+  for (const copy of [first, second]) {
+    expect(await copy.file('word/settings.xml')!.async('string')).not.toContain('<w:mailMerge');
+    expect(await copy.file('word/_rels/settings.xml.rels')?.async('string') ?? '').not.toMatch(/private-recipients\.csv|selection\.xml/);
+    expect(await copy.file('[Content_Types].xml')!.async('string')).not.toMatch(/selection\.xml|mailMergeRecipientData/);
+    expect(copy.file('word/selection.xml')).toBeNull();
+  }
   const international = await second.file('word/document.xml')!.async('string');
   expect(international).toMatch(/10178 Berlin<\/w:t><w:br[^>]*><w:t[^>]*>Germany/);
   expect(international).toContain('Welcome, guest!');

@@ -1,7 +1,7 @@
 import { parse } from 'csv-parse/browser/esm/sync';
 import JSZip from 'jszip';
 import { keepPackagedMediaUncompressed } from './attachment-package';
-import { archiveName, contentNamespace, DOCX, documentName, wordNamespace } from './docx';
+import { archiveName, DOCX, documentName, wordNamespace } from './docx';
 import { comparisonFields, comparisonMatches, comparisonSource, conditionalSource, evaluateConditional, fieldKeyword,
   parseConditional, parseRecordComparison, quoteFieldText,
   type ComparisonInstruction, type ComparisonOptions, type ConditionalInstruction, type MergeCondition, type RawInstruction,
@@ -9,13 +9,17 @@ import { comparisonFields, comparisonMatches, comparisonSource, conditionalSourc
 import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, type CorrespondenceField, type CorrespondenceInsertion,
 } from './merge-correspondence';
 import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
-import { readRelationships, relationshipNamespace, relationshipPath, writeXml } from './package-xml';
+import { manifestPath, overrides, readManifest, readRelationships, relationshipNamespace, relationshipPath, writeXml } from './package-xml';
 import { invalidXmlText, maxRecipientRows, recipientText, validMergeColumn, validateRecipients,
   type Recipients, type RecipientValue } from './recipient-data';
 
 const xmlNamespace = 'http://www.w3.org/XML/1998/namespace';
 const wordPartType = /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.(document\.main|header|footer|footnotes|endnotes)\+xml$/;
 const settingsPartType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml';
+const recipientPartTypes = new Set([
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.mailMergeRecipientData+xml',
+  'application/vnd.ms-word.mailMergeRecipientData+xml',
+]);
 const officeRelationshipNamespace = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const maxCsvBytes = 4 * 1024 * 1024;
 const maxBatchSize = 200 * 1024 * 1024;
@@ -507,15 +511,22 @@ export async function mergeDocuments(
 ): Promise<{ file: Blob; name: string; kind: 'docx' | 'zip' }> {
   const zip = await JSZip.loadAsync(await template.arrayBuffer());
   keepPackagedMediaUncompressed(zip);
-  const manifest = zip.file('[Content_Types].xml');
-  if (!manifest) throw new Error('The template has no Word content type manifest.');
-  const parts = [...parseXml(await manifest.async('string')).getElementsByTagNameNS(contentNamespace, 'Override')];
+  const manifest = await readManifest(zip);
+  const parts = overrides(manifest);
   const stories: Story[] = [];
   let wordMapping: MergeMapping = {};
+  let removedRecipients = false;
   for (const part of parts) {
     const type = part.getAttribute('ContentType') ?? '';
-    if (!wordPartType.test(type) && type !== settingsPartType) continue;
     const path = part.getAttribute('PartName')?.replace(/^\//, '');
+    if (recipientPartTypes.has(type)) {
+      // The recipient selection part belongs only to the template's Word data source.
+      if (path && zip.file(path)) zip.remove(path);
+      part.remove();
+      removedRecipients = true;
+      continue;
+    }
+    if (!wordPartType.test(type) && type !== settingsPartType) continue;
     const source = path && zip.file(path);
     if (!source) throw new Error('A Word document part could not be read.');
     const xml = parseXml(await source.async('string'));
@@ -532,6 +543,7 @@ export async function mergeDocuments(
     }
     if (fields.length) stories.push({ path, xml, fields, main });
   }
+  if (removedRecipients) writeXml(zip, manifestPath, manifest);
   if (!stories.length) throw new Error('Insert at least one merge field in the template.');
   const missing = new Set(stories.flatMap(({ fields }) => fields.flatMap(({ program }) => columnsFor(program)))
     .filter((name) => !recipients.columns.includes(name)));
