@@ -59,6 +59,10 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     await layout.getByRole('combobox', { name: 'Orientation', exact: true }).selectOption('landscape');
     await layout.getByRole('button', { name: 'Apply paper', exact: true }).click();
     await expect(layout.getByRole('status')).toHaveText('Paper settings applied to section 1.');
+    await layout.getByLabel('Columns', { exact: true }).fill('2');
+    await layout.getByLabel('Gap (in)', { exact: true }).fill('0.375');
+    await layout.getByRole('button', { name: 'Apply equal columns', exact: true }).click();
+    await expect(layout.getByRole('status')).toHaveText('Columns applied to section 1.');
     await layout.getByRole('button', { name: 'Done', exact: true }).click();
     await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
     await expect(page.locator('#notice')).toHaveText('Saved Untitled document.docx');
@@ -68,6 +72,7 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     const body = await zip.file('word/document.xml').async('string');
     assert.match(body, /A document saved from the desktop\./);
     assert.match(body, /<w:pgSz\b[^>]*w:orient="landscape"/);
+    assert.match(body, /<w:cols\b[^>]*w:num="2"/);
 
     if (process.env.QUIRE_TEST_LEGACY) {
       const legacy = join(temp, 'Legacy report.doc');
@@ -85,6 +90,12 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
       await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Legacy report', { timeout: 30_000 });
       await expect(page.locator('.superdoc-page')).toContainText('A document saved from the desktop.');
       await expect(page.locator('#notice')).toHaveText('Imported the .doc file as a DOCX draft.');
+      await page.locator('.quick-menu summary').click();
+      await page.getByRole('button', { name: 'Page layout…', exact: true }).click();
+      await expect(layout.getByRole('combobox', { name: 'Orientation', exact: true })).toHaveValue('landscape');
+      await expect(layout.getByRole('spinbutton', { name: 'Columns', exact: true })).toHaveValue('2');
+      await expect(layout.getByRole('spinbutton', { name: 'Gap (in)', exact: true })).toHaveValue('0.375');
+      await layout.getByRole('button', { name: 'Done', exact: true }).click();
       await page.getByRole('textbox', { name: 'Document name' }).fill('Untitled document');
       await page.getByRole('textbox', { name: 'Document name' }).press('Enter');
     }
