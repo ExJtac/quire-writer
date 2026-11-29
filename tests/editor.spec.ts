@@ -930,6 +930,63 @@ test('groups recipients in an imported Word label table using Next and Next If',
   expect(labels).toEqual([['Ada1', '', ''], ['Ben2', 'Cam3', 'Dan4'], ['Eli5', '', '']]);
 });
 
+test('authors a Word directory template and merges a sorted recipient range into one document', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Community directory');
+  await page.keyboard.insertText('Member: ');
+  const csv = { name: 'directory.csv', mimeType: 'text/csv', buffer: Buffer.from('Person,Rank,Include\nZoë,30,yes\nOmit,5,no\nAda,10,yes\nLin,20,yes') };
+  let merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  await expect(merge.getByText('4 recipients loaded')).toBeVisible();
+  await merge.getByRole('button', { name: 'Insert field', exact: true }).click();
+  await expect(editable(page)).toContainText('«Person»');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  merge = await openMailMerge(page);
+  await merge.getByText('Directory merge', { exact: true }).click();
+  const download = async (label: string, name: string) => {
+    const downloading = page.waitForEvent('download');
+    await merge.getByRole('button', { name: label, exact: true }).click();
+    const path = info.outputPath(name);
+    await (await downloading).saveAs(path);
+    return readFile(path);
+  };
+  const templateBytes = await download('Save directory template', 'community-directory.dotx');
+  const template = await JSZip.loadAsync(templateBytes);
+  expect(await template.file('[Content_Types].xml')!.async('string')).toContain(dotxMain);
+  const settingsPart = template.file(/^word\/(?:settings|quire-directory-settings)\.xml$/)[0];
+  expect(await settingsPart.async('string')).toContain('w:val="catalog"');
+  expect(await settingsPart.async('string')).not.toMatch(/dataSource|connectString|query/);
+  expect(await template.file('word/document.xml')!.async('string')).toMatch(/MERGEFIELD[^<]*Person/);
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.locator('#file-input').setInputFiles({ name: 'Directory template.dotx', mimeType: dotxMime, buffer: templateBytes });
+  await expect(page.locator('#doc-name')).toHaveValue('Directory template');
+  merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(csv);
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Filter column', exact: true }).selectOption('Include');
+  await merge.getByLabel('Contains', { exact: true }).fill('yes');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Rank');
+  await merge.getByText('Directory merge', { exact: true }).click();
+  await merge.getByLabel('First recipient', { exact: true }).fill('2');
+  await merge.getByLabel('Last recipient', { exact: true }).fill('4');
+  await merge.getByRole('button', { name: 'Save directory DOCX', exact: true }).click();
+  await expect(merge.getByRole('status')).toContainText('Choose a directory range');
+  await merge.getByLabel('Last recipient', { exact: true }).fill('3');
+  const result = await download('Save directory DOCX', 'community-directory.docx');
+  const directory = await JSZip.loadAsync(result);
+  const xml = await directory.file('word/document.xml')!.async('string');
+  expect(xml).toMatch(/Member:[^]*Lin[^]*Member:[^]*Zoë/);
+  expect(xml).not.toMatch(/Ada|Omit|MERGEFIELD|pageBreakBefore/);
+  for (const part of directory.file(/^word\/(?:settings|quire-directory-settings)\.xml$/)) {
+    expect(await part.async('string')).not.toContain('w:mailMerge');
+  }
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Published directory.docx', result);
+  await expect(editable(page)).toHaveCount(1);
+  await expect(editable(page)).toContainText(/Lin.*Zoë/s);
+});
+
 async function addWordFooter(template: JSZip, content: string) {
   const xmlBody = await template.file('word/document.xml')!.async('string');
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -944,6 +1001,67 @@ async function addWordFooter(template: JSZip, content: string) {
     '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/></Types>'));
   template.file('word/footer1.xml', `<w:ftr xmlns:w="${w}"><w:p>${content}</w:p></w:ftr>`);
 }
+
+test('joins directory table rows with one heading, numbering, local references and first-entry footer', async ({ page }, info) => {
+  await openWorkspace(page);
+  const seed = await captureDocx(page, info, 'directory-base.docx');
+  const body = await seed.file('word/document.xml')!.async('string');
+  const simple = (field: string) => `<w:fldSimple w:instr="${field}"><w:r><w:t>Field</w:t></w:r></w:fldSimple>`;
+  const cell = (content: string) => `<w:tc><w:tcPr><w:tcW w:w="4200" w:type="dxa"/></w:tcPr><w:p>${content}</w:p></w:tc>`;
+  const heading = '<w:tr><w:trPr><w:tblHeader/></w:trPr>' +
+    cell('<w:r><w:rPr><w:b/></w:rPr><w:t>Member heading</w:t></w:r>') + cell('<w:r><w:t>Sequence</w:t></w:r>') + '</w:tr>';
+  const bookmark = '<w:bookmarkStart w:id="8" w:name="MemberAnchor"/>' + simple('MERGEFIELD Person') + '<w:bookmarkEnd w:id="8"/>';
+  const reference = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+    '<w:r><w:instrText xml:space="preserve"> PAGEREF Member</w:instrText></w:r>' +
+    '<w:r><w:instrText xml:space="preserve">Anchor \\h </w:instrText></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Page</w:t></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const link = '<w:hyperlink w:anchor="MemberAnchor"><w:r><w:t>Jump</w:t></w:r></w:hyperlink>';
+  const entry = '<w:tr>' + cell(bookmark) + cell(simple('MERGESEQ') + link + simple('REF MemberAnchor') + reference) + '</w:tr>';
+  const table = '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="8400"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="4200"/><w:gridCol w:w="4200"/></w:tblGrid>' + heading + entry + '</w:tbl><w:p/>';
+  seed.file('word/document.xml', body.replace(/(<w:body\b[^>]*>)[\s\S]*?(<w:sectPr\b)/, '$1' + table + '$2'));
+  await addWordFooter(seed, '<w:r><w:t>First entry: </w:t></w:r>' + simple('MERGEFIELD Person'));
+  await openFile(page, 'Members.docx', await seed.generateAsync({ type: 'nodebuffer' }));
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'members.csv', mimeType: 'text/csv', buffer: Buffer.from('Person\nAda\nLin\nZoë'),
+  });
+  await merge.getByText('Directory merge', { exact: true }).click();
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save directory DOCX', exact: true }).click();
+  const output = info.outputPath('table-directory.docx');
+  await (await downloading).saveAs(output);
+  const bytes = await readFile(output);
+  const doc = await JSZip.loadAsync(bytes);
+  const xml = await doc.file('word/document.xml')!.async('string');
+  expect(xml.match(/<w:tbl>/g)).toHaveLength(1);
+  expect(xml.match(/<w:tr(?:\s[^>]*)?>/g)).toHaveLength(4);
+  expect(xml.match(/Member heading/g)).toHaveLength(1);
+  expect(xml).toMatch(/>Ada<\/w:t>[^]*>1<\/w:t>[^]*>Lin<\/w:t>[^]*>2<\/w:t>[^]*>Zoë<\/w:t>[^]*>3<\/w:t>/);
+  expect(xml).not.toMatch(/MERGEFIELD|MERGESEQ/);
+  const startIds = [...xml.matchAll(/<w:bookmarkStart\b[^>]*w:id="([^"]+)"/g)].map((match) => match[1]);
+  const endIds = [...xml.matchAll(/<w:bookmarkEnd\b[^>]*w:id="([^"]+)"/g)].map((match) => match[1]);
+  expect(startIds).toHaveLength(3);
+  expect(new Set(startIds).size).toBe(3);
+  expect(endIds).toEqual(startIds);
+  const names = [...xml.matchAll(/<w:bookmarkStart\b[^>]*w:name="([^"]+)"/g)].map((match) => match[1]);
+  expect(names).toHaveLength(3);
+  expect(new Set(names).size).toBe(3);
+  for (const [index, row] of [...xml.matchAll(/<w:tr(?:\s[^>]*)?>([\s\S]*?)<\/w:tr>/g)].slice(1).entries()) {
+    const name = names[index];
+    expect(row[1]).toContain('w:anchor="' + name + '"');
+    const instructions = [...row[1].matchAll(/<w:instrText\b[^>]*>([^<]*)<\/w:instrText>/g)].map((match) => match[1]).join('');
+    expect(instructions.trim()).toBe(`REF ${name} PAGEREF ${name} \\h`);
+  }
+  const footer = await doc.file(/^word\/footer[^/]*\.xml$/)[0].async('string');
+  expect(footer).toMatch(/First entry: [^]*Ada/);
+  expect(footer).not.toMatch(/Lin|Zoë|MERGEFIELD/);
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Merged members.docx', bytes);
+  await expect(editable(page)).toHaveCount(1);
+  await expect(editable(page)).toContainText('Zoë');
+});
 
 test('merges a native conditional footer with wildcard matching and fields in a result', async ({ page }, info) => {
   await openWorkspace(page);

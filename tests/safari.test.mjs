@@ -282,6 +282,15 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   const envelopeXml = await envelope.file('word/document.xml').async('string');
   assert.match(envelopeXml, /<w:pgSz w:w="12472" w:h="6236" w:orient="landscape" w:code="27"\/>/);
   assert.match(envelopeXml, /Ada[\s\S]*London/);
+  await click('#merge-directory > summary');
+  await click('#directory-save');
+  const directory = await wordDownload('Project brief - directory.docx');
+  const directoryXml = await directory.file('word/document.xml').async('string');
+  assert.match(directoryXml, /Milestones/);
+  assert.match(directoryXml, />Ada<\/w:t>/);
+  assert.doesNotMatch(directoryXml, /MERGEFIELD/);
+  const [directoryAttachment] = directory.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  assert.deepEqual(await directoryAttachment.async('nodebuffer'), video);
   await click('#merge-close');
 
   await click(`${page} .superdoc-fragment`);

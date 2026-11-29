@@ -961,9 +961,9 @@ function onAction(action: string, button?: HTMLButtonElement): void {
             if (modeInput.value !== 'editing') throw new Error('Switch to Editing to insert a merge field.');
             return prepareMergeField(engine, insertion);
           },
-          save: async (recipients, selectedRow, mapping, ask) => {
+          save: async (recipients, destination, mapping, ask) => {
             const template = await engine.export({ commentsType: 'external', triggerDownload: false });
-            const merged = await mergeDocuments(await withAttachments(session, template), nameInput.value, recipients, selectedRow, mapping, ask);
+            const merged = await mergeDocuments(await withAttachments(session, template), nameInput.value, recipients, destination, mapping, ask);
             return saveFile(merged.name, merged.file, merged.kind);
           },
           saveLabels: async (layout, contents, recipients, mapping, output) => {

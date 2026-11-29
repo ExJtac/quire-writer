@@ -269,7 +269,7 @@ test('desktop round-trips a Word 97–2003 template as an independent editable d
   }
 });
 
-test('desktop opens an Excel named range and saves the personalized DOCX', { timeout: 45_000 }, async () => {
+test('desktop opens an Excel named range and saves recipient and directory DOCX files', { timeout: 45_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-excel-'));
   let application;
   try {
@@ -302,6 +302,23 @@ test('desktop opens an Excel named range and saves the personalized DOCX', { tim
     await expect(merge.getByRole('status')).toHaveText('Recipient document exported.');
     const merged = await JSZip.loadAsync(await readFile(document));
     assert.match(await merged.file('word/document.xml').async('string'), /<w:t[^>]*>04875<\/w:t>/);
+
+    await merge.getByText('Directory merge', { exact: true }).click();
+    const directoryPath = join(temp, 'Directory.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_window, options) => {
+        if (options.filters[0].extensions[0] !== 'docx' || !options.defaultPath.endsWith(' - directory.docx')) {
+          throw new Error('Expected the directory Word document save dialog.');
+        }
+        return { filePath, canceled: false };
+      };
+    }, directoryPath);
+    await merge.getByRole('button', { name: 'Save directory DOCX', exact: true }).click();
+    await expect(merge.getByRole('status')).toHaveText('Directory exported.');
+    const directory = await JSZip.loadAsync(await readFile(directoryPath));
+    const body = await directory.file('word/document.xml').async('string');
+    assert.match(body, />04875<\/w:t>[\s\S]*>02134<\/w:t>[\s\S]*>01512<\/w:t>/);
+    assert.doesNotMatch(body, /MERGEFIELD/);
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

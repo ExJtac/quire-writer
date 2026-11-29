@@ -1,13 +1,14 @@
 import { parse } from 'csv-parse/browser/esm/sync';
 import JSZip from 'jszip';
 import { keepPackagedMediaUncompressed } from './attachment-package';
-import { archiveName, DOCX, documentName, wordNamespace, wordSettingsType } from './docx';
+import { archiveName, DOCX, documentName, setWordFormat, wordNamespace, wordSettingsType, writeWordPackage } from './docx';
 import { comparisonFields, comparisonSource, conditionalSource, evaluateConditional, expressionFields, fieldKeyword,
   parseConditional, parseRecordComparison, quoteFieldText, resolveComparison, resolveExpression,
   type ComparisonInstruction, type ComparisonOptions, type ConditionalInstruction, type MergeCondition, type RawInstruction,
 } from './merge-condition';
 import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, type CorrespondenceField, type CorrespondenceInsertion,
 } from './merge-correspondence';
+import { directoryBody, setDirectoryTemplate, type DirectoryDestination } from './merge-directory';
 import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { declaredBookmark, parseAssignment, parsePrompt, parseReference, promptFieldInstruction, referencedBookmark,
   type BookmarkAssignment, type BookmarkReference, type PromptField, type PromptInsertion, type RequestMergeAnswer,
@@ -36,6 +37,7 @@ export const mergePictures = {
 } as const;
 export type MergePicture = keyof typeof mergePictures | '';
 export type MergeFieldOptions = { before: string; after: string; letterCase: '' | 'Upper' | 'Lower'; picture: MergePicture };
+export type MergeDestination = number | DirectoryDestination;
 export const recordRules = {
   MERGEREC: 'Record number', MERGESEQ: 'Merge sequence number', NEXT: 'Next record',
   NEXTIF: 'Next record if', SKIPIF: 'Skip record if',
@@ -70,7 +72,7 @@ export async function readCsvRecipients(file: File): Promise<Recipients> {
 }
 
 type Field = { program: MergeProgram; first: Element; last: Element; properties?: Element };
-type OpenField = { instruction: RawInstruction; start: Element; separator?: Element; nestedResult: boolean };
+type OpenField = { instruction: RawInstruction; textNodes?: Element[]; start: Element; separator?: Element; nestedResult: boolean };
 type Instruction = { raw: RawInstruction; simple: Element } | { raw: RawInstruction; begin: OpenField; end: Element };
 type StorySource = { path: string; xml: Document; main: boolean; instructions: Instruction[]; cached: RawInstruction[]; unclosed: OpenField[] };
 type FieldLocation = { program: MergeProgram; first: number[]; last: number[]; properties?: Element };
@@ -315,7 +317,7 @@ function appendInstruction(instruction: RawInstruction, text: string): void {
   else instruction.push(text);
 }
 
-function scanInstructions(xml: Document): Pick<StorySource, 'instructions' | 'cached' | 'unclosed'> {
+function scanInstructions(xml: Document | Element, visit?: (field: Instruction) => void): Pick<StorySource, 'instructions' | 'cached' | 'unclosed'> {
   const instructions: Instruction[] = [];
   const cached: RawInstruction[] = [];
   const stack: OpenField[] = [];
@@ -336,15 +338,18 @@ function scanInstructions(xml: Document): Pick<StorySource, 'instructions' | 'ca
     if (node.localName === 'fldSimple') {
       simple = node;
       const raw = [node.getAttributeNS(wordNamespace, 'instr') ?? ''];
-      if (!nestedInstruction(raw, current)) instructions.push({ raw, simple });
+      const field = { raw, simple };
+      if (!nestedInstruction(raw, current)) instructions.push(field);
+      visit?.(field);
     }
     if (node.localName === 'instrText' && current && !current.separator) {
       appendInstruction(current.instruction, node.textContent ?? '');
+      current.textNodes?.push(node);
     }
     if (node.localName !== 'fldChar') continue;
     switch (node.getAttributeNS(wordNamespace, 'fldCharType')) {
       case 'begin':
-        stack.push({ start: node, instruction: [], nestedResult: false });
+        stack.push({ start: node, instruction: [], textNodes: visit && [], nestedResult: false });
         break;
       case 'separate':
         if (current) current.separator = node;
@@ -352,13 +357,36 @@ function scanInstructions(xml: Document): Pick<StorySource, 'instructions' | 'ca
       case 'end':
         if (current) {
           stack.pop();
-          if (nestedInstruction(current.instruction, stack.at(-1))) break;
-          instructions.push({ raw: current.instruction, begin: current, end: node });
+          const field = { raw: current.instruction, begin: current, end: node };
+          if (!nestedInstruction(field.raw, stack.at(-1))) instructions.push(field);
+          visit?.(field);
         }
         break;
     }
   }
   return { instructions, cached, unclosed: stack };
+}
+
+function remapDirectoryFields(blocks: Element[], names: ReadonlyMap<string, string>): void {
+  if (!names.size) return;
+  for (const block of blocks) scanInstructions(block, (field) => {
+    const [source] = field.raw;
+    if (field.raw.length !== 1 || typeof source !== 'string') return;
+    const next = source.replace(/^(\s*(?:REF|PAGEREF|NOTEREF)\s+)(?:"([^"\\]+)"|([^\s\\"]+))(?=\s|\\|$)/i,
+      (original, prefix: string, quoted?: string, bare?: string) => {
+        const renamed = names.get((quoted ?? bare ?? '').toUpperCase());
+        return renamed ? prefix + (quoted ? quoteFieldText(renamed) : renamed) : original;
+      });
+    if (source === next) return;
+    if ('simple' in field) field.simple.setAttributeNS(wordNamespace, 'w:instr', next);
+    else {
+      const [first, ...rest] = field.begin.textNodes ?? [];
+      if (!first) return;
+      first.setAttributeNS(xmlNamespace, 'xml:space', 'preserve');
+      first.textContent = next;
+      for (const node of rest) node.textContent = '';
+    }
+  });
 }
 
 function compileFields(story: StorySource, bookmarks: ReadonlySet<string>): FieldLocation[] {
@@ -501,7 +529,7 @@ export function previewCondition(name: string, condition: MergeCondition, value:
   return evaluateConditional(parseConditional([' IF ', [name], conditionalSource(condition)], () => value), (result) => result);
 }
 
-async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Promise<string> {
+async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Promise<Document> {
   const xml = story.xml.cloneNode(true) as Document;
   // Resolve all boundaries before changing any siblings in the cloned XML.
   const fields = story.fields.map(({ program, first, last, properties }) => ({
@@ -517,7 +545,7 @@ async function mergeStory(story: Story, plan: MergeDocumentPlan, ask: Ask): Prom
     }
     writeField(xml, field, value ? await value() : '');
   }
-  return new XMLSerializer().serializeToString(xml);
+  return xml;
 }
 
 type MergeDocumentPlan = { first: RecordValues; firstBookmarks: BookmarkValues; body: (FieldValue | undefined)[]; sequence: number };
@@ -579,8 +607,8 @@ async function planDocument(
 }
 
 export async function mergeDocuments(
-  template: Blob, title: string, recipients: Recipients, selectedRow?: number, columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer,
-): Promise<{ file: Blob; name: string; kind: 'docx' | 'zip' }> {
+  template: Blob, title: string, recipients: Recipients, destination?: MergeDestination, columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer,
+): Promise<{ file: Blob; name: string; kind: 'docx' | 'dotx' | 'zip' }> {
   const zip = await JSZip.loadAsync(await template.arrayBuffer());
   keepPackagedMediaUncompressed(zip);
   const manifest = await readManifest(zip);
@@ -638,6 +666,15 @@ export async function mergeDocuments(
   const mapping = matchMergeColumns(recipients.columns, { ...wordMapping, ...columnMatches });
   const rules = new Set(main?.fields.map(({ program }) => program.kind));
   if (rules.has('NEXT') && rules.has('SKIPIF')) throw new Error('Use Next record and Skip record if in separate merge templates.');
+  if (typeof destination === 'object' && !main?.fields.some(({ program }) => !isRecordRule(program))) {
+    throw new Error('Insert a directory merge field in the main document body.');
+  }
+  if (typeof destination === 'object' && destination.kind === 'directory-template') {
+    await setDirectoryTemplate(zip, manifest, recipients, { ...wordMapping, ...columnMatches });
+    setWordFormat(zip, manifest, 'dotx');
+    return { kind: 'dotx', name: archiveName(documentName(title).slice(0, 120) + ' - directory', '.dotx'),
+      file: await writeWordPackage(zip, 'dotx') };
+  }
 
   const lastAnswers = new Map<PromptField, string>();
   const ask: Ask = async (field, record) => {
@@ -655,18 +692,42 @@ export async function mergeDocuments(
 
   async function build(plan: MergeDocumentPlan): Promise<ArrayBuffer> {
     // Evaluate body prompts before any headers or footers that refer to the answers.
-    if (main) zip.file(main.path, await mergeStory(main, plan, ask));
+    if (main) writeXml(zip, main.path, await mergeStory(main, plan, ask));
     for (const story of stories) {
-      if (story !== main) zip.file(story.path, await mergeStory(story, plan, ask));
+      if (story !== main) writeXml(zip, story.path, await mergeStory(story, plan, ask));
     }
     return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
   }
   const nameForRow = (index: number) => archiveName(documentName(title).slice(0, 120) + ' - ' + (index + 1), '.docx');
-  if (selectedRow !== undefined) {
-    if (!recipients.rows[selectedRow]) throw new Error('Choose a recipient from the preview.');
-    const { document } = await planDocument(recipients, mapping, selectedRow, 1, main, hasOtherStories, ask);
+  if (typeof destination === 'object' && destination.kind === 'directory') {
+    const { first, last } = destination;
+    if (!Number.isInteger(first) || !Number.isInteger(last) || first < 1 || first > last || last > recipients.rows.length) {
+      throw new Error('Choose a directory range within the filtered and sorted recipients.');
+    }
+    const story = main!;
+    const combined = directoryBody(story.xml, sources.map(({ xml }) => xml), remapDirectoryFields);
+    const selection = { ...recipients, rows: recipients.rows.slice(0, last) };
+    let firstPlan: MergeDocumentPlan | undefined;
+    let sequence = 1;
+    for (let index = first - 1; index < last;) {
+      const plan = await planDocument(selection, mapping, index, sequence, story, hasOtherStories, ask);
+      index = plan.next;
+      if (!plan.document) continue;
+      firstPlan ??= plan.document;
+      sequence = plan.document.sequence;
+      combined.append(await mergeStory(story, plan.document, ask));
+    }
+    if (!firstPlan) throw new Error('The template’s record rules produce no entries for this directory range.');
+    writeXml(zip, story.path, combined.xml);
+    for (const other of stories) if (other !== story) writeXml(zip, other.path, await mergeStory(other, firstPlan, ask));
+    return { kind: 'docx', name: archiveName(documentName(title).slice(0, 120) + ' - directory', '.docx'),
+      file: await writeWordPackage(zip, 'docx') };
+  }
+  if (typeof destination === 'number') {
+    if (!recipients.rows[destination]) throw new Error('Choose a recipient from the preview.');
+    const { document } = await planDocument(recipients, mapping, destination, 1, main, hasOtherStories, ask);
     if (!document) throw new Error('The template’s record rules produce no document for the selected recipient.');
-    return { kind: 'docx', name: nameForRow(selectedRow), file: new Blob([await build(document)], { type: DOCX }) };
+    return { kind: 'docx', name: nameForRow(destination), file: new Blob([await build(document)], { type: DOCX }) };
   }
   const batchLimit = 'A batch can contain up to 500 documents. Filter the list or split the recipient source.';
   if (recipients.rows.length > 500 && !main?.fields.some(({ program }) => isRecordRule(program))) throw new Error(batchLimit);

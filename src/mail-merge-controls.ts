@@ -1,4 +1,5 @@
-import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeFieldOptions, type MergeInsertion, type MergePicture } from './mail-merge';
+import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeDestination, type MergeFieldOptions,
+  type MergeInsertion, type MergePicture } from './mail-merge';
 import { mergeComparisons, type MergeComparison, type MergeCondition } from './merge-condition';
 import { previewCorrespondence, type CorrespondenceInsertion } from './merge-correspondence';
 import { wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
@@ -98,6 +99,18 @@ export const mailMergeMarkup = `
         </details>
         ${mergePromptFields}
         ${mailLabelsMarkup}
+        <details class="merge-options-group" id="merge-directory">
+          <summary>Directory merge</summary>
+          <p class="dialog-hint">Repeat the document body into one catalog or roster. Leave the range blank to use every filtered recipient.</p>
+          <div class="merge-control">
+            <label>First recipient <input type="number" id="directory-first" min="1" step="1" placeholder="1"></label>
+            <label>Last recipient <input type="number" id="directory-last" min="1" step="1" placeholder="Last"></label>
+          </div>
+          <div class="dialog-actions">
+            <button type="button" id="directory-template">Save directory template</button>
+            <button type="button" id="directory-save" class="primary">Save directory DOCX</button>
+          </div>
+        </details>
         <label>Preview recipient <input type="number" id="merge-recipient" min="1" step="1" value="1"></label>
         <dl id="merge-preview"></dl>
         <div class="dialog-actions">
@@ -114,7 +127,7 @@ export const mailMergeMarkup = `
 
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
-  save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping, ask: RequestMergeAnswer) => Promise<boolean>;
+  save: (recipients: Recipients, destination: MergeDestination | undefined, mapping: MergeMapping, ask: RequestMergeAnswer) => Promise<boolean>;
   saveLabels: (layout: LabelLayout, contents: MailingContents, recipients: Recipients, mapping: MergeMapping,
     output: LabelOutput) => Promise<boolean>;
   saveEnvelopes: (layout: EnvelopeLayout, contents: EnvelopeContents, source: EnvelopeSource, output: EnvelopeOutput) => Promise<boolean>;
@@ -182,6 +195,11 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const insertRule = dialog.querySelector<HTMLButtonElement>('#merge-insert-rule')!;
   const single = dialog.querySelector<HTMLButtonElement>('#merge-one')!;
   const all = dialog.querySelector<HTMLButtonElement>('#merge-all')!;
+  const directoryPanel = dialog.querySelector<HTMLDetailsElement>('#merge-directory')!;
+  const directoryFirst = dialog.querySelector<HTMLInputElement>('#directory-first')!;
+  const directoryLast = dialog.querySelector<HTMLInputElement>('#directory-last')!;
+  const directorySave = dialog.querySelector<HTMLButtonElement>('#directory-save')!;
+  const directoryTemplate = dialog.querySelector<HTMLButtonElement>('#directory-template')!;
   const close = dialog.querySelector<HTMLButtonElement>('#merge-close')!;
   const instructions = count.textContent;
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
@@ -357,6 +375,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       control.disabled = locked;
     }
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
+    directoryFirst.disabled = directoryLast.disabled = directorySave.disabled = directoryTemplate.disabled = all.disabled;
     single.disabled = locked || !visible?.rows[recipient.valueAsNumber - 1];
     labels.lock(locked);
     envelopes.lock(locked);
@@ -377,7 +396,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     }
   }
 
-  function exportRecipients(row?: number) {
+  function exportRecipients(destination?: MergeDestination) {
     if (!visible?.rows.length || !actions) return;
     const data = visible;
     const matches = { ...columnMatches };
@@ -385,8 +404,9 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     void doWork(async () => {
       showStatus('Merging recipients…');
       try {
-        if (await save(data, row, matches, ask)) showStatus(row === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
-        else showStatus('');
+        if (!await save(data, destination, matches, ask)) { showStatus(''); return; }
+        if (typeof destination === 'object') showStatus(destination.kind === 'directory-template' ? 'Directory template exported.' : 'Directory exported.');
+        else showStatus(destination === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
       } catch (error) {
         if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
         showStatus('Merge canceled.');
@@ -544,6 +564,11 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   insertGreeting.addEventListener('click', () => insertField(greeting()));
   single.addEventListener('click', () => exportRecipients(recipient.valueAsNumber - 1));
   all.addEventListener('click', () => exportRecipients());
+  directorySave.addEventListener('click', () => {
+    exportRecipients({ kind: 'directory', first: directoryFirst.value ? directoryFirst.valueAsNumber : 1,
+      last: directoryLast.value ? directoryLast.valueAsNumber : visible?.rows.length ?? 0 });
+  });
+  directoryTemplate.addEventListener('click', () => exportRecipients({ kind: 'directory-template' }));
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
   return {
     reset() {
@@ -561,6 +586,8 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       ruleComparison.value = '=';
       ruleValue.value = '';
       recordOptions.open = false;
+      directoryPanel.open = false;
+      directoryFirst.value = directoryLast.value = '';
       correspondence.open = matching.open = false;
       addressCountry.checked = true;
       greetingName.value = 'first';
