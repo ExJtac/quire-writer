@@ -416,7 +416,11 @@ test('authors record rules and keeps record numbers distinct from merge sequence
     buffer: Buffer.from('Name,Rank,Region,Include\nCam,3,South,yes\nBea,2,South,no\nAri,1,South,yes\nDrew,0,North,yes'),
   };
   const merge = await openMailMerge(page);
-  const typingSurface = page.locator('.ProseMirror[contenteditable="true"]:focus');
+  const caretIsInEditor = () => page.evaluate(() => {
+    const active = document.activeElement;
+    const anchor = document.getSelection()?.anchorNode;
+    return Boolean(active?.matches('.ProseMirror[contenteditable="true"]') && anchor && active.contains(anchor));
+  });
   await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
   await merge.getByText('Record rules', { exact: true }).click();
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('SKIPIF');
@@ -424,19 +428,19 @@ test('authors record rules and keeps record numbers distinct from merge sequence
   await merge.getByLabel('Rule value').fill('no');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await expect(typingSurface).toHaveCount(1);
+  await expect.poll(caretIsInEditor).toBe(true);
   await page.keyboard.type('Record ');
   await openMailMerge(page);
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGEREC');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await expect(typingSurface).toHaveCount(1);
+  await expect.poll(caretIsInEditor).toBe(true);
   await page.keyboard.type(' / sequence ');
   await openMailMerge(page);
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGESEQ');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await expect(typingSurface).toHaveCount(1);
+  await expect.poll(caretIsInEditor).toBe(true);
   await page.keyboard.type(' / recipient ');
   await openMailMerge(page);
   await merge.getByRole('button', { name: 'Insert field', exact: true }).click();

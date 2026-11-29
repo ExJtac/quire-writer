@@ -150,6 +150,12 @@ export function prepareMergeField(engine: SuperDoc, insertion: MergeInsertion): 
     if (!target.empty || !editor.commands.insertContentAt(target.from, field)) {
       throw new Error('The merge field could not be inserted at this position.');
     }
+    const view = editor.view;
+    if (!view?.hasFocus() || !view.state.selection.empty) return;
+    // Native input after an inline field needs the browser caret as well as
+    // the editor selection. WebKit can leave these in different positions.
+    const caret = view.domAtPos(view.state.selection.from, 1);
+    view.dom.ownerDocument.getSelection()?.collapse(caret.node, caret.offset);
   };
 }
 
