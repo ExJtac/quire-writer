@@ -6,9 +6,9 @@ import { comparisonFields, comparisonMatches, comparisonSource, conditionalSourc
   parseConditional, parseRecordComparison, quoteFieldText,
   type ComparisonInstruction, type ComparisonOptions, type ConditionalInstruction, type MergeCondition, type RawInstruction,
 } from './merge-condition';
-import { correspondenceInstruction, correspondenceMapping, parseCorrespondence, readCorrespondenceMapping, renderCorrespondence,
-  type CorrespondenceField, type CorrespondenceInsertion, type CorrespondenceMapping,
+import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, type CorrespondenceField, type CorrespondenceInsertion,
 } from './merge-correspondence';
+import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { readRelationships, relationshipNamespace, relationshipPath, writeXml } from './package-xml';
 import { invalidXmlText, maxRecipientRows, recipientText, validMergeColumn, validateRecipients,
   type Recipients, type RecipientValue } from './recipient-data';
@@ -37,10 +37,11 @@ export const recordRules = {
 type ConditionalRule = 'NEXTIF' | 'SKIPIF';
 type Counter = 'MERGEREC' | 'MERGESEQ';
 export type MergeInsertion = { kind: 'field'; name: string; options: MergeFieldOptions } |
+  { kind: 'mappedField'; field: WordMergeField; options: MergeFieldOptions } |
   { kind: 'conditional'; name: string; condition: MergeCondition } |
   { kind: Counter | 'NEXT' } |
   { kind: ConditionalRule; name: string; condition: ComparisonOptions } | CorrespondenceInsertion;
-type MergeInstruction = MergeFieldOptions & { name: string };
+type MergeInstruction = MergeFieldOptions & { name: string; mapped?: WordMergeField };
 type ValueProgram = { kind: 'merge'; instruction: MergeInstruction } |
   { kind: 'conditional'; condition: ConditionalInstruction<ValueProgram> } | { kind: Counter } | CorrespondenceField;
 type RecordRule = { kind: 'NEXT' } | { kind: ConditionalRule; condition: ComparisonInstruction<ValueProgram> };
@@ -69,12 +70,13 @@ function wordElement(node: Element, name: string): boolean {
   return node.namespaceURI === wordNamespace && node.localName === name;
 }
 
-function buildMergeInstruction(name: string, options: MergeFieldOptions): string {
+function buildMergeInstruction(name: string, options: MergeFieldOptions, mapped = false): string {
   if (!validMergeColumn(name) || invalidXmlText.test(options.before + options.after)) {
     throw new Error('The merge field contains characters that Word documents cannot store.');
   }
   return [
     'MERGEFIELD ' + quoteFieldText(name),
+    mapped && '\\m',
     options.before && '\\b ' + quoteFieldText(options.before),
     options.after && '\\f ' + quoteFieldText(options.after),
     options.letterCase && '\\* ' + options.letterCase,
@@ -101,6 +103,13 @@ export function mergeFieldAttributes(insertion: MergeInsertion) {
         instruction: buildMergeInstruction(insertion.name, insertion.options), instructionTokens: null,
         identifier: 'MERGEFIELD', resolvedNumber: `«${insertion.name}»`,
       };
+    case 'mappedField': {
+      const [label] = wordMergeFields[insertion.field];
+      return {
+        instruction: buildMergeInstruction(insertion.field, insertion.options, true), instructionTokens: null,
+        identifier: 'MERGEFIELD', resolvedNumber: `«${label}»`,
+      };
+    }
     case 'conditional':
       return {
         instruction: ' IF ', instructionTokens: nestedMergeTokens(insertion.name, ' IF ', conditionalSource(insertion.condition)),
@@ -137,11 +146,15 @@ function parseMergeInstruction(instruction: string): MergeInstruction | undefine
   const parsed: MergeInstruction = { name, before: '', after: '', letterCase: '', picture: '' };
   let rest = instruction.slice(match[0].length).trim();
   while (rest) {
-    const next = /^\\([#@*bf])\s+(?:"((?:[^"\\]|\\["\\])*)"|([^\s"\\]+))(?=\s|$)/i.exec(rest);
+    const next = /^\\(?:(m)|([#@*bf])\s+(?:"((?:[^"\\]|\\["\\])*)"|([^\s"\\]+)))(?=\s|$)/i.exec(rest);
     if (!next) throw invalid();
-    const value = next[2]?.replace(/\\(["\\])/g, '$1') ?? next[3];
-    const flag = next[1].toLowerCase();
-    if (flag === 'b') parsed.before = value;
+    const value = next[3]?.replace(/\\(["\\])/g, '$1') ?? next[4];
+    const flag = (next[1] ?? next[2]).toLowerCase();
+    if (flag === 'm') {
+      const field = wordMergeField(name);
+      if (!field) throw new Error('The template contains an unknown Word mapped field “' + name + '”.');
+      parsed.mapped = field;
+    } else if (flag === 'b') parsed.before = value;
     else if (flag === 'f') parsed.after = value;
     else if (flag === '#' || flag === '@') {
       if (!Object.hasOwn(mergePictures, value)) throw invalid();
@@ -375,20 +388,20 @@ function atPath(root: Element, path: number[]): Element {
 }
 
 function columnsFor(program: MergeProgram): string[] {
-  if (program.kind === 'merge') return [program.instruction.name];
+  if (program.kind === 'merge') return program.instruction.mapped ? [] : [program.instruction.name];
   return 'condition' in program ? comparisonFields(program.condition).flatMap(columnsFor) : [];
 }
 
-type RecordValues = { number: number; sequence: number; values: Map<string, RecipientValue>; correspondence: CorrespondenceMapping };
+type RecordValues = { number: number; sequence: number; values: Map<string, RecipientValue>; mapping: MergeMapping };
 
 function isRecordRule(program: MergeProgram): program is RecordRule {
   return program.kind === 'NEXT' || program.kind === 'NEXTIF' || program.kind === 'SKIPIF';
 }
 
-async function detachRecipientSource(zip: JSZip, path: string, xml: Document): Promise<CorrespondenceMapping> {
+async function detachRecipientSource(zip: JSZip, path: string, xml: Document): Promise<MergeMapping> {
   const connections = [...xml.getElementsByTagNameNS(wordNamespace, 'mailMerge')];
   if (!connections.length) return {};
-  const mapping = readCorrespondenceMapping(connections[0]);
+  const mapping = readMergeMapping(connections[0]);
   const relationshipIds = (parent: Document | Element) => [...parent.getElementsByTagNameNS(wordNamespace, '*')]
     .map((element) => element.getAttributeNS(officeRelationshipNamespace, 'id')).filter(Boolean);
   const disconnected = new Set(connections.flatMap(relationshipIds));
@@ -410,11 +423,12 @@ function resolveField(program: MergeProgram, record?: RecordValues): string {
   if (!record || isRecordRule(program)) return '';
   if (program.kind === 'conditional') return evaluateConditional(program.condition, (field) => resolveField(field, record));
   if (program.kind === 'ADDRESSBLOCK' || program.kind === 'GREETINGLINE') {
-    return renderCorrespondence(program, (column) => recipientText(record.values.get(record.correspondence[column] ?? '') ?? ''));
+    return renderCorrespondence(program, (field) => recipientText(record.values.get(record.mapping[field] ?? '') ?? ''));
   }
   if (program.kind !== 'merge') return String(program.kind === 'MERGEREC' ? record.number : record.sequence);
-  const { name, before, after, letterCase } = program.instruction;
-  const formatted = applyPicture(program.instruction, record.values.get(name)!);
+  const { name, mapped, before, after, letterCase } = program.instruction;
+  const column = mapped ? record.mapping[mapped] : name;
+  const formatted = applyPicture(program.instruction, record.values.get(column ?? '') ?? '');
   const value = letterCase === 'Upper' ? formatted.toUpperCase() : letterCase === 'Lower' ? formatted.toLowerCase() : formatted;
   return value ? before + value + after : '';
 }
@@ -438,11 +452,11 @@ function mergeStory(story: Story, recordForField: (index: number) => RecordValue
 type MergeDocumentPlan = { first: RecordValues; body: (RecordValues | undefined)[]; sequence: number };
 
 function planDocument(
-  recipients: Recipients, correspondence: CorrespondenceMapping, start: number, sequence: number, main: Story | undefined, hasOtherStories: boolean,
+  recipients: Recipients, mapping: MergeMapping, start: number, sequence: number, main: Story | undefined, hasOtherStories: boolean,
 ): { next: number; document?: MergeDocumentPlan } {
   const recordAt = (index: number, order: number): RecordValues | undefined => {
     const row = recipients.rows[index];
-    return row && { number: index + 1, sequence: order, correspondence,
+    return row && { number: index + 1, sequence: order, mapping,
       values: new Map(recipients.columns.map((name, column) => [name, row[column]])) };
   };
   const first = recordAt(start, sequence);
@@ -489,7 +503,7 @@ function planDocument(
 }
 
 export async function mergeDocuments(
-  template: Blob, title: string, recipients: Recipients, selectedRow?: number, columnMatches?: CorrespondenceMapping,
+  template: Blob, title: string, recipients: Recipients, selectedRow?: number, columnMatches?: MergeMapping,
 ): Promise<{ file: Blob; name: string; kind: 'docx' | 'zip' }> {
   const zip = await JSZip.loadAsync(await template.arrayBuffer());
   keepPackagedMediaUncompressed(zip);
@@ -497,7 +511,7 @@ export async function mergeDocuments(
   if (!manifest) throw new Error('The template has no Word content type manifest.');
   const parts = [...parseXml(await manifest.async('string')).getElementsByTagNameNS(contentNamespace, 'Override')];
   const stories: Story[] = [];
-  let wordMapping: CorrespondenceMapping = {};
+  let wordMapping: MergeMapping = {};
   for (const part of parts) {
     const type = part.getAttribute('ContentType') ?? '';
     if (!wordPartType.test(type) && type !== settingsPartType) continue;
@@ -528,7 +542,7 @@ export async function mergeDocuments(
 
   const main = stories.find((story) => story.main);
   const hasOtherStories = stories.some((story) => !story.main);
-  const correspondence = correspondenceMapping(recipients.columns, { ...wordMapping, ...columnMatches });
+  const mapping = matchMergeColumns(recipients.columns, { ...wordMapping, ...columnMatches });
   const rules = new Set(main?.fields.map(({ program }) => program.kind));
   if (rules.has('NEXT') && rules.has('SKIPIF')) throw new Error('Use Next record and Skip record if in separate merge templates.');
 
@@ -541,7 +555,7 @@ export async function mergeDocuments(
   const nameForRow = (index: number) => archiveName(documentName(title).slice(0, 120) + ' - ' + (index + 1), '.docx');
   if (selectedRow !== undefined) {
     if (!recipients.rows[selectedRow]) throw new Error('Choose a recipient from the preview.');
-    const { document } = planDocument(recipients, correspondence, selectedRow, 1, main, hasOtherStories);
+    const { document } = planDocument(recipients, mapping, selectedRow, 1, main, hasOtherStories);
     if (!document) throw new Error('The template’s record rules produce no document for the selected recipient.');
     return { kind: 'docx', name: nameForRow(selectedRow), file: new Blob([await build(document)], { type: DOCX }) };
   }
@@ -553,7 +567,7 @@ export async function mergeDocuments(
   let sequence = 1;
   for (let index = 0; index < recipients.rows.length;) {
     const start = index;
-    const plan = planDocument(recipients, correspondence, start, sequence, main, hasOtherStories);
+    const plan = planDocument(recipients, mapping, start, sequence, main, hasOtherStories);
     index = plan.next;
     if (!plan.document) continue;
     if (++count > 500) throw new Error(batchLimit);

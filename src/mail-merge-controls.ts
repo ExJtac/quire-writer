@@ -1,7 +1,7 @@
-import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeInsertion, type MergePicture } from './mail-merge';
+import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeFieldOptions, type MergeInsertion, type MergePicture } from './mail-merge';
 import { mergeComparisons, type MergeComparison, type MergeCondition } from './merge-condition';
-import { correspondenceColumns, previewCorrespondence, type CorrespondenceColumn,
-  type CorrespondenceInsertion, type CorrespondenceMapping } from './merge-correspondence';
+import { previewCorrespondence, type CorrespondenceInsertion } from './merge-correspondence';
+import { wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
 
@@ -60,13 +60,14 @@ export const mailMergeMarkup = `
           <p id="merge-rule-hint" class="dialog-hint"></p>
           <div class="merge-control"><button type="button" id="merge-insert-rule">Insert rule</button></div>
         </details>
+        <details class="merge-options-group" id="merge-matching">
+          <summary>Match recipient columns</summary>
+          <label>Recipient field <select id="merge-match-field"></select></label>
+          <label>Recipient column <select id="merge-match-column"></select></label>
+          <div class="merge-control"><button type="button" id="merge-insert-mapped">Insert matched field</button></div>
+        </details>
         <details class="merge-options-group" id="merge-correspondence">
           <summary>Address and greeting</summary>
-          <details>
-            <summary>Match recipient columns</summary>
-            <label>Recipient field <select id="merge-match-field"></select></label>
-            <label>Recipient column <select id="merge-match-column"></select></label>
-          </details>
           <label><input type="checkbox" id="merge-address-country" checked> Include country or region in the address</label>
           <p class="dialog-hint" id="merge-address-result"></p>
           <div class="merge-control"><button type="button" id="merge-insert-address">Insert address block</button></div>
@@ -102,7 +103,7 @@ export const mailMergeMarkup = `
 
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
-  save: (recipients: Recipients, selectedRow: number | undefined, correspondence: CorrespondenceMapping) => Promise<boolean>;
+  save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping) => Promise<boolean>;
 };
 
 export function bindMailMerge(dialog: HTMLDialogElement) {
@@ -139,8 +140,10 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const ruleValue = dialog.querySelector<HTMLInputElement>('#merge-rule-value')!;
   const ruleHint = dialog.querySelector<HTMLElement>('#merge-rule-hint')!;
   const correspondence = dialog.querySelector<HTMLDetailsElement>('#merge-correspondence')!;
+  const matching = dialog.querySelector<HTMLDetailsElement>('#merge-matching')!;
   const matchField = dialog.querySelector<HTMLSelectElement>('#merge-match-field')!;
   const matchColumn = dialog.querySelector<HTMLSelectElement>('#merge-match-column')!;
+  const insertMapped = dialog.querySelector<HTMLButtonElement>('#merge-insert-mapped')!;
   const addressCountry = dialog.querySelector<HTMLInputElement>('#merge-address-country')!;
   const addressResult = dialog.querySelector<HTMLElement>('#merge-address-result')!;
   const insertAddress = dialog.querySelector<HTMLButtonElement>('#merge-insert-address')!;
@@ -150,9 +153,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const greetingAlternate = dialog.querySelector<HTMLInputElement>('#merge-greeting-alternate')!;
   const greetingResult = dialog.querySelector<HTMLElement>('#merge-greeting-result')!;
   const insertGreeting = dialog.querySelector<HTMLButtonElement>('#merge-insert-greeting')!;
-  for (const [fieldName, [wordName, , label]] of Object.entries(correspondenceColumns)) {
-    if (wordName) matchField.add(new Option(label, fieldName));
-  }
+  for (const [field, [label]] of Object.entries(wordMergeFields)) matchField.add(new Option(label, field));
   for (const [value, label] of Object.entries(recordRules)) rule.add(new Option(label, value));
   for (const [value, label] of Object.entries(mergeComparisons)) ruleComparison.add(new Option(label, value));
   const filter = dialog.querySelector<HTMLSelectElement>('#merge-filter-column')!;
@@ -177,7 +178,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   let namedSelections: WorkbookRange[] = [];
   let generation = 0;
   let busy = false;
-  let columnMatches: CorrespondenceMapping = {};
+  let columnMatches: MergeMapping = {};
 
   function condition(): MergeCondition {
     return { comparison: comparison.value as MergeComparison, compareTo: compareTo.value, yes: yes.value, no: no.value };
@@ -230,7 +231,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
 
   function renderMatchColumn() {
     const names = recipients?.columns ?? [];
-    const fieldName = matchField.value as CorrespondenceColumn;
+    const fieldName = matchField.value as WordMergeField;
     matchColumn.replaceChildren(new Option('Use template mapping or match by name', ''), new Option('Leave blank', 'none'));
     names.forEach((name, index) => matchColumn.add(new Option(name, String(index))));
     const choice = columnMatches[fieldName];
@@ -313,7 +314,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     busy = locked;
     for (const control of [source, sheet, range, namedRange, applyRange, field, before, after, capitalization, picture, comparison, compareTo, yes, no,
       filter, search, sort, order, insert, insertCondition, rule, ruleField, ruleComparison, ruleValue, insertRule, close,
-      matchField, matchColumn, addressCountry, insertAddress, greetingName, greetingBefore, greetingAfter, greetingAlternate, insertGreeting]) {
+      matchField, matchColumn, insertMapped, addressCountry, insertAddress, greetingName, greetingBefore, greetingAfter, greetingAlternate, insertGreeting]) {
       control.disabled = locked;
     }
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
@@ -459,12 +460,12 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
   }
-  insert.addEventListener('click', () => {
+  function fieldOptions(): MergeFieldOptions {
     const letterCase = capitalization.value === 'Upper' || capitalization.value === 'Lower' ? capitalization.value : '';
     const selected = Object.hasOwn(mergePictures, picture.value) ? picture.value as MergePicture : '';
-    insertField({ kind: 'field', name: field.value,
-      options: { before: before.value, after: after.value, letterCase, picture: selected } });
-  });
+    return { before: before.value, after: after.value, letterCase, picture: selected };
+  }
+  insert.addEventListener('click', () => insertField({ kind: 'field', name: field.value, options: fieldOptions() }));
   for (const control of [field, comparison, compareTo, yes, no]) control.addEventListener('input', () => updateCondition());
   insertCondition.addEventListener('click', () => {
     if (!yes.value && !no.value) showStatus('Enter text for at least one result.', true);
@@ -481,11 +482,12 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   });
   matchField.addEventListener('change', renderMatchColumn);
   matchColumn.addEventListener('change', () => {
-    const fieldName = matchField.value as CorrespondenceColumn;
+    const fieldName = matchField.value as WordMergeField;
     if (!matchColumn.value) delete columnMatches[fieldName];
     else columnMatches[fieldName] = matchColumn.value === 'none' ? '' : recipients?.columns[Number(matchColumn.value)];
     updateCorrespondence();
   });
+  insertMapped.addEventListener('click', () => insertField({ kind: 'mappedField', field: matchField.value as WordMergeField, options: fieldOptions() }));
   for (const control of [addressCountry, greetingName, greetingBefore, greetingAfter, greetingAlternate]) {
     control.addEventListener('input', updateCorrespondence);
   }
@@ -510,7 +512,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       ruleComparison.value = '=';
       ruleValue.value = '';
       recordOptions.open = false;
-      correspondence.open = false;
+      correspondence.open = matching.open = false;
       addressCountry.checked = true;
       greetingName.value = 'first';
       greetingBefore.value = 'Dear ';

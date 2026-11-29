@@ -1,39 +1,31 @@
 import { fieldKeyword, quoteFieldText, type RawInstruction } from './merge-condition';
+import { matchMergeColumns, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { invalidXmlText, type Recipients } from './recipient-data';
 
-// Word assigns these predefined fields by position in a complete ODSO map.
-const wordFields = [
-  'Unique', 'CourtesyTitle', 'FirstName', 'MiddleName', 'LastName', 'Suffix', 'Nickname', 'JobTitle', 'Company',
-  'Address1', 'Address2', 'City', 'State', 'PostalCode', 'CountryorRegion', 'BusinessPhone', 'BusinessFax',
-  'HomePhone', 'HomeFax', 'EmailAddress', 'WebPage', 'SpouseCourtesyTitle', 'SpouseFirstName', 'SpouseMiddleName',
-  'SpouseLastName', 'SpouseNickname', 'RubyFirstName', 'RubyLastName', 'Address3', 'Department',
-] as const;
-
 // Word accepts both the long and short placeholder names in field formats.
-export const correspondenceColumns = {
-  _TITLE0_: ['CourtesyTitle', 't0', 'Title', 'Salutation'],
-  _FIRST0_: ['FirstName', 'f0', 'First name', 'Given name', 'Forename'],
-  _MIDDLE0_: ['MiddleName', 'm0', 'Middle name'],
-  _LAST0_: ['LastName', 'l0', 'Last name', 'Surname', 'Family name'],
-  _SUFFIX0_: ['Suffix', 's0', 'Suffix'],
-  _NICK0_: ['Nickname', 'n0', 'Nickname'],
-  _TITLE1_: ['SpouseCourtesyTitle', 't1', 'Partner title', 'Spouse/Partner Courtesy Title'],
-  _FIRST1_: ['SpouseFirstName', 'f1', 'Partner first name', 'Spouse/Partner First Name'],
-  _MIDDLE1_: ['SpouseMiddleName', 'm1', 'Partner middle name', 'Spouse/Partner Middle Name'],
-  _LAST1_: ['SpouseLastName', 'l1', 'Partner last name', 'Spouse/Partner Last Name'],
-  _SUFFIX1_: ['SpouseNickname', 's1', 'Partner nickname', 'Spouse/Partner Nickname'],
-  _NICK1_: ['', 'n1', 'Unused partner nickname'],
-  _COMPANY_: ['Company', 'c', 'Company', 'Organization', 'Organisation'],
-  _STREET1_: ['Address1', 'r', 'Address line 1', 'Street address', 'Street', 'Address'],
-  _STREET2_: ['Address2', 'e', 'Address line 2', 'Apartment', 'Suite'],
-  _CITY_: ['City', 'i', 'City', 'Town', 'Locality'],
-  _STATE_: ['State', 'a', 'State or province', 'State', 'Province', 'Region'],
-  _POSTAL_: ['PostalCode', 'z', 'Postal code', 'ZIP code', 'ZIP', 'Postcode'],
-  _COUNTRY_: ['CountryorRegion', 'd', 'Country or region', 'Country'],
-} as const;
+const correspondenceColumns = {
+  _TITLE0_: ['CourtesyTitle', 't0'],
+  _FIRST0_: ['FirstName', 'f0'],
+  _MIDDLE0_: ['MiddleName', 'm0'],
+  _LAST0_: ['LastName', 'l0'],
+  _SUFFIX0_: ['Suffix', 's0'],
+  _NICK0_: ['Nickname', 'n0'],
+  _TITLE1_: ['SpouseCourtesyTitle', 't1'],
+  _FIRST1_: ['SpouseFirstName', 'f1'],
+  _MIDDLE1_: ['SpouseMiddleName', 'm1'],
+  _LAST1_: ['SpouseLastName', 'l1'],
+  _SUFFIX1_: ['SpouseNickname', 's1'],
+  _NICK1_: [undefined, 'n1'],
+  _COMPANY_: ['Company', 'c'],
+  _STREET1_: ['Address1', 'r'],
+  _STREET2_: ['Address2', 'e'],
+  _CITY_: ['City', 'i'],
+  _STATE_: ['State', 'a'],
+  _POSTAL_: ['PostalCode', 'z'],
+  _COUNTRY_: ['CountryorRegion', 'd'],
+} as const satisfies Record<string, readonly [WordMergeField | undefined, string]>;
 
-export type CorrespondenceColumn = keyof typeof correspondenceColumns;
-export type CorrespondenceMapping = Partial<Record<CorrespondenceColumn, string>>;
+type CorrespondenceColumn = keyof typeof correspondenceColumns;
 export type CorrespondenceKind = 'ADDRESSBLOCK' | 'GREETINGLINE';
 export type CorrespondenceInsertion = { kind: 'ADDRESSBLOCK'; country: '0' | '1' } | {
   kind: 'GREETINGLINE'; name: 'first' | 'full' | 'formal'; before: string; after: string; alternate: string;
@@ -61,49 +53,6 @@ const greetingFormats = new Set([
   '_FIRST0_ and _FIRST1_', '_NICK0_ and _FIRST1_', 'Mr. and Mrs. _LAST0_',
 ]);
 const switches = /^\s*\\([a-z*])(?:\s+(?!\\)(?:"((?:[^"\\]|\\["\\])*)"|([^\s"\\]+)))?(?=\s|$|\\)/i;
-
-function normalized(value: string): string {
-  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-}
-
-export function correspondenceMapping(source: string[], saved?: CorrespondenceMapping): CorrespondenceMapping {
-  const known = new Map<string, string | undefined>();
-  for (const name of source) {
-    const key = normalized(name);
-    known.set(key, known.has(key) ? undefined : name);
-  }
-  const mapping: CorrespondenceMapping = {};
-  for (const column of columns) {
-    const [wordName, , ...labels] = correspondenceColumns[column];
-    if (!wordName) continue;
-    const prior = saved?.[column];
-    if (prior !== undefined && (prior === '' || source.includes(prior))) {
-      mapping[column] = prior;
-      continue;
-    }
-    mapping[column] = [wordName, ...labels].map((name) => known.get(normalized(name))).find(Boolean);
-  }
-  return mapping;
-}
-
-export function readCorrespondenceMapping(mailMerge: Element): CorrespondenceMapping {
-  const ns = mailMerge.namespaceURI;
-  const odso = [...mailMerge.children].find((element) => element.namespaceURI === ns && element.localName === 'odso');
-  const entries = [...odso?.children ?? []].filter((element) => element.namespaceURI === ns && element.localName === 'fieldMapData');
-  const saved = new Map<string, string>();
-  entries.forEach((entry, index) => {
-    const value = (name: string) => [...entry.children].find((child) => child.namespaceURI === ns && child.localName === name)
-      ?.getAttributeNS(ns, 'val') ?? '';
-    const key = entries.length === wordFields.length ? wordFields[index] : value('mappedName');
-    if (key && value('name') && value('type') !== 'null') saved.set(normalized(key), value('name'));
-  });
-  return Object.fromEntries(columns.flatMap((column) => {
-    const [wordName, , ...labels] = correspondenceColumns[column];
-    if (!wordName) return [];
-    const value = [wordName, ...labels].map((name) => saved.get(normalized(name))).find(Boolean);
-    return value ? [[column, value]] : [];
-  }));
-}
 
 export function correspondenceInstruction(insertion: CorrespondenceInsertion): string {
   if (insertion.kind === 'ADDRESSBLOCK') return `ADDRESSBLOCK \\f ${quoteFieldText(defaultAddress)} \\c ${insertion.country}`;
@@ -173,13 +122,21 @@ const regions = {
   IE: ['Ireland'], AU: ['Australia'], NZ: ['New Zealand'], FR: ['France'], DE: ['Germany', 'Deutschland'],
   AT: ['Austria', 'Österreich'], CH: ['Switzerland', 'Schweiz', 'Suisse'],
 };
-const regionCodes = new Map(Object.entries(regions).flatMap(([code, names]) => [code, ...names].map((name) => [normalized(name), code])));
+const regionName = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const regionCodes = new Map(Object.entries(regions).flatMap(([code, names]) => [code, ...names].map((name) => [regionName(name), code])));
 const streetColumns = ['_COMPANY_', '_STREET1_', '_STREET2_', '_COUNTRY_'];
 const localityColumns = ['_CITY_', '_STATE_', '_POSTAL_'];
 
-export function renderCorrespondence(field: CorrespondenceField, lookup: (column: CorrespondenceColumn) => string): string {
+export function renderCorrespondence(field: CorrespondenceField, valueFor: (field: WordMergeField) => string): string {
+  const lookup = (column: CorrespondenceColumn) => {
+    const fieldName = correspondenceColumns[column][0];
+    return fieldName ? valueFor(fieldName) : '';
+  };
   const country = lookup('_COUNTRY_').trim();
-  const region = (value: string) => regionCodes.get(normalized(value)) ?? normalized(value);
+  const region = (value: string) => {
+    const key = regionName(value);
+    return regionCodes.get(key) ?? key;
+  };
   const omitCountry = field.country === '0' || (field.country === '2' && region(country) === region(field.exclude));
   const read = (column: CorrespondenceColumn) => column === '_COUNTRY_' && omitCountry ? '' : lookup(column).trim();
   const renderLine = (line: FormatToken[]) => {
@@ -233,10 +190,10 @@ export function renderCorrespondence(field: CorrespondenceField, lookup: (column
   }).filter(Boolean).join('\n');
 }
 
-export function previewCorrespondence(insertion: CorrespondenceInsertion, data: Recipients, row: number, matched: CorrespondenceMapping): string {
+export function previewCorrespondence(insertion: CorrespondenceInsertion, data: Recipients, row: number, matched: MergeMapping): string {
   const values = data.rows[row];
   if (!values) return '';
-  const mapping = correspondenceMapping(data.columns, matched);
+  const mapping = matchMergeColumns(data.columns, matched);
   return renderCorrespondence(parseCorrespondence([correspondenceInstruction(insertion)], insertion.kind), (column) => {
     const index = data.columns.indexOf(mapping[column] ?? '');
     const value = values[index];

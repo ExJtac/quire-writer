@@ -367,7 +367,7 @@ test('formats nonempty merge values and exports only sorted matching recipients'
   expect(xmls.join('')).not.toMatch(/MERGEFIELD|ALICE/);
 });
 
-test('authors native address and greeting fields, matches recipient columns, and merges missing names', async ({ page }, info) => {
+test('authors native address and greeting fields, inserts matched fields, and merges missing names', async ({ page }, info) => {
   await openWorkspace(page);
   await blankDocument(page, 'Community mailing');
   const recipients = { name: 'correspondence.csv', mimeType: 'text/csv', buffer: Buffer.from([
@@ -393,10 +393,16 @@ test('authors native address and greeting fields, matches recipient columns, and
   await expect(merge.locator('#merge-greeting-result')).toHaveText('Hello,');
   await merge.getByRole('button', { name: 'Insert greeting line', exact: true }).click();
   await expect(editable(page)).toContainText('«Greeting line»');
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  merge = await openMailMerge(page);
+  await merge.getByRole('button', { name: 'Insert matched field', exact: true }).click();
+  await expect(editable(page)).toContainText('«First name»');
   const template = await captureDocx(page, info, 'correspondence-template.docx');
   const instructions = await template.file('word/document.xml')!.async('string');
   expect(instructions).toMatch(/ADDRESSBLOCK.+GREETINGLINE/);
   expect(instructions).toContain('_FIRST0_');
+  expect(instructions).toMatch(/MERGEFIELD\s+&quot;FirstName&quot;\s+\\m/);
   merge = await openMailMerge(page);
   const downloading = page.waitForEvent('download');
   await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
@@ -407,13 +413,14 @@ test('authors native address and greeting fields, matches recipient columns, and
   const matched = await first.file('word/document.xml')!.async('string');
   expect(matched).toMatch(/Zoë Tan<\/w:t><w:br[^>]*><w:t[^>]*>26 Oak Lane<\/w:t><w:br[^>]*><w:t[^>]*>Portland, OR 00402/);
   expect(matched).toContain('Dear Zoë,');
-  expect(matched).not.toMatch(/United States|ADDRESSBLOCK|GREETINGLINE/);
+  expect(matched).toMatch(/<w:t[^>]*>Zoë<\/w:t>/);
+  expect(matched).not.toMatch(/United States|ADDRESSBLOCK|GREETINGLINE|MERGEFIELD/);
   const fallback = await second.file('word/document.xml')!.async('string');
   expect(fallback).toMatch(/Tan<\/w:t><w:br[^>]*><w:t[^>]*>Vancouver, BC V6B 1A1/);
   expect(fallback).toContain('Hello,');
 });
 
-test('merges imported Word address blocks and greeting lines using the saved column mapping', async ({ page }, info) => {
+test('merges imported Word address blocks, greeting lines, and mapped fields using the saved column mapping', async ({ page }, info) => {
   const sourceRequests: string[] = [];
   page.on('request', (request) => {
     if (request.url().includes('example.invalid')) sourceRequests.push(request.url());
@@ -432,6 +439,10 @@ test('merges imported Word address blocks and greeting lines using the saved col
     '&lt;&lt;_AFTER_ !&gt;&gt;" \\e "Welcome, guest!" </w:instrText></w:r>',
     '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>«GreetingLine»</w:t></w:r>',
     '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>',
+    '<w:p><w:fldSimple w:instr="MERGEFIELD &quot;Email Address&quot; \\b &quot;Contact: &quot; \\m \\* Lower">',
+    '<w:r><w:t>«Email Address»</w:t></w:r></w:fldSimple></w:p>',
+    '<w:p><w:fldSimple w:instr="MERGEFIELD EmailAddress \\b &quot;Literal: &quot;">',
+    '<w:r><w:t>«EmailAddress»</w:t></w:r></w:fldSimple></w:p>',
   ].join('')));
   const settings = '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"' +
     ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
@@ -441,7 +452,7 @@ test('merges imported Word address blocks and greeting lines using the saved col
   const relationships = await template.file('word/_rels/document.xml.rels')!.async('string');
   template.file('word/_rels/document.xml.rels', relationships.replace('</Relationships>', '<Relationship Id="rId990"' +
     ' Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>'));
-  const namedColumns = new Map([[2, 'Given'], [4, 'Family'], [9, 'Line'], [11, 'Locality'], [12, 'Province'], [13, 'Code'], [14, 'Nation']]);
+  const namedColumns = new Map([[2, 'Given'], [4, 'Family'], [9, 'Line'], [11, 'Locality'], [12, 'Province'], [13, 'Code'], [14, 'Nation'], [19, 'Inbox']]);
   const mapping = Array.from({ length: 30 }, (_, index) => {
     const name = namedColumns.get(index);
     return `<w:fieldMapData><w:type w:val="${name ? 'dbColumn' : 'null'}"/>` +
@@ -456,9 +467,9 @@ test('merges imported Word address blocks and greeting lines using the saved col
   await expect(editable(page)).toContainText('«GreetingLine»');
   const merge = await openMailMerge(page);
   await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({ name: 'letter.csv', mimeType: 'text/csv', buffer: Buffer.from([
-    'Given,Family,Line,Locality,Province,Code,Nation',
-    'Rina,Powell,9 Main St,Portland,OR,00621,USA',
-    ',Meyer,Andreasstraße 18,Berlin,,10178,Germany',
+    'Given,Family,Line,Locality,Province,Code,Nation,Inbox,EmailAddress',
+    'Rina,Powell,9 Main St,Portland,OR,00621,USA,RINA@EXAMPLE.COM,other@example.com',
+    ',Meyer,Andreasstraße 18,Berlin,,10178,Germany,,other@example.com',
   ].join('\n')) });
   await expect(merge.getByText('2 recipients loaded')).toBeVisible();
   const downloading = page.waitForEvent('download');
@@ -471,12 +482,15 @@ test('merges imported Word address blocks and greeting lines using the saved col
   expect(domestic).toContain('Rina Powell');
   expect(domestic).toContain('Portland, OR 00621');
   expect(domestic).toMatch(/<w:rPr>[^]*?<w:b\b[^]*?<\/w:rPr><w:t[^>]*>Welcome Rina!/);
-  expect(domestic).not.toMatch(/USA|ADDRESSBLOCK|GREETINGLINE/);
+  expect(domestic).toContain('Contact: rina@example.com');
+  expect(domestic).toContain('Literal: other@example.com');
+  expect(domestic).not.toMatch(/USA|ADDRESSBLOCK|GREETINGLINE|MERGEFIELD/);
   expect(await first.file('word/settings.xml')!.async('string')).not.toContain('<w:mailMerge');
   expect(await first.file('word/_rels/settings.xml.rels')?.async('string') ?? '').not.toContain('private-recipients.csv');
   const international = await second.file('word/document.xml')!.async('string');
   expect(international).toMatch(/10178 Berlin<\/w:t><w:br[^>]*><w:t[^>]*>Germany/);
   expect(international).toContain('Welcome, guest!');
+  expect(international).not.toContain('Contact:');
   expect(sourceRequests).toEqual([]);
 });
 
