@@ -1,8 +1,7 @@
 import { SuperDoc, type DocumentMode } from 'superdoc';
 import 'superdoc/style.css';
 import type { SharedRoom } from './coauthor';
-import { buildConditionalMerge, buildMergeInstruction, type MergeFieldOptions } from './mail-merge';
-import type { MergeCondition } from './merge-condition';
+import { mergeFieldAttributes, type MergeInsertion } from './mail-merge';
 
 export type EditorView = {
   engine: SuperDoc;
@@ -124,26 +123,22 @@ export function insertRunningPageField(engine: SuperDoc, field: 'page-number' | 
   presentation.focus();
 }
 
-export function insertMergeField(engine: SuperDoc, name: string, options: MergeFieldOptions | MergeCondition): void {
+export function insertMergeField(engine: SuperDoc, insertion: MergeInsertion): () => void {
   const presentation = presentationFor(engine);
   const editor = presentation?.getActiveEditor();
   if (!presentation || !editor || !editor.state.selection.empty) {
     throw new Error('Place the cursor where you want to insert the merge field.');
   }
   const marks = editor.state.storedMarks ?? editor.state.selection.$from.marks();
-  const conditional = 'comparison' in options;
   // The pinned editor serializes this inline node as a complex Word field.
   if (!editor.commands.insertContent({
     type: 'sequenceField',
     attrs: {
-      instruction: conditional ? ' IF ' : buildMergeInstruction(name, options),
-      instructionTokens: conditional ? buildConditionalMerge(name, options) : null,
-      identifier: conditional ? 'IF' : 'MERGEFIELD',
-      resolvedNumber: conditional ? `«If ${name}»` : `«${name}»`,
+      ...mergeFieldAttributes(insertion),
       marksAsAttrs: marks.map((mark) => mark.toJSON()),
     },
   })) throw new Error('The merge field could not be inserted at this position.');
-  presentation.focus();
+  return () => presentation.focus();
 }
 
 export type { DocumentMode };

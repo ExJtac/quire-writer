@@ -27,7 +27,7 @@ On Debian 13 ARM64, the AppImage runtime needs `libz.so`, which is provided by [
 
 Open a Word file from the File menu. Quire keeps the imported file as a local draft and leaves the source file on disk untouched. Rename the draft in the title field. Save DOCX creates a copy through your browser’s download flow or the desktop save dialog.
 
-Choose **File → Templates** to browse 16 editable layouts across planning, reporting, writing, and operations. Search by name, topic, or section heading. Start a launch plan, run of show, incident review, service handoff, oral history interview, or another document as a fresh local draft. Template headings, tables, and styles carry into DOCX exports.
+Choose **File → Templates** to browse editable layouts for planning, reporting, writing, operations, and education. Search by name, topic, or section heading. Start a grant proposal, documentary storyboard, workshop guide, or another document as a fresh local draft. Template headings, tables, and styles carry into DOCX exports.
 
 Choose **File → Add to My templates** to keep a reusable copy of the current document, including its Quire attachments, on this device. Choose **My templates** in the gallery to find your copies. Each use starts an independent draft. Use **Save Word template (.dotx)** to export a reusable file for Word and **Open Word file** to open an existing DOTX as a draft.
 
@@ -43,11 +43,13 @@ Use **Document → Attachments** to choose video, audio, images, or other files 
 
 **Document → Mail merge** loads UTF-8 CSV and Excel workbooks (`.xlsx`, `.xlsm`, `.xlsb`, `.xls`). For Excel, choose a worksheet, select a named range, or enter a range such as `A2:F200`. Use the first data row for unique column names. Quire reads displayed Excel values, including leading zeros and currency, and uses saved results for formulas. Recalculate and save the workbook if a formula has no saved result. Recipient data stays on the device in memory for the current draft.
 
-Position the cursor, choose a column, and insert a Word merge field. **Field options** can add text around nonempty values and apply capitalization, number, currency, or date formats. For a CSV, use ungrouped numbers and YYYY-MM-DD dates with these options. **Filter and sort recipients** controls preview and export order. Export a single personalized DOCX or a ZIP with one DOCX per matching recipient. The recipient source can contain up to 10,000 records and 256 columns. Choose an Excel workbook up to 16 MB with up to 64 MB of expanded contents. A batch supports up to 500 recipients and 200 MB of output.
+Position the cursor, choose a column, and insert a Word merge field. **Field options** can add text around nonempty values and apply capitalization, number, currency, or date formats. For a CSV, use ungrouped numbers and YYYY-MM-DD dates with these options. **Filter and sort recipients** controls preview and export order. Export a single personalized DOCX or a ZIP of personalized DOCX files. The recipient source can contain up to 10,000 records and 256 columns. Choose an Excel workbook up to 16 MB with up to 64 MB of expanded contents. A batch supports up to 500 output documents and 200 MB of output.
 
 In the same dialog, open **Conditional text** to create a Word `IF` field. Choose a recipient column and a comparison, enter the two possible results, and check the selected recipient’s preview. Quire also merges imported `IF` fields that use supported nested merge fields in comparisons and text results. Equality comparisons accept `*` and `?` wildcards. [Word IF field syntax](https://support.microsoft.com/en-us/word/field-codes-if-field)
 
-Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, label layouts, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
+Use **Record rules** to group rows in one document, skip recipients, or print a record number. **Next record** advances within the current document, which is useful for mailing labels in an existing table. **Next record if** starts the next output document when its comparison fails and leaves the remaining merge values empty. **Skip record if** drops that document when its comparison succeeds. Put these rules in the main body. **Record number** follows the filtered and sorted source, and **Merge sequence number** counts recipients used in the current export. Header and footer fields use the first recipient in each document. [Word mail merge rules](https://support.microsoft.com/en-us/word/set-the-rules-for-a-mail-merge)
+
+Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, a label layout builder, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
 
 ## Coauthor a document
 
@@ -78,5 +80,9 @@ npm run test:rea -- /absolute/path/to/exported.docx
 ```
 
 Set `REA_EXECUTABLE` to a specific REA executable or its `.mjs` entry point when needed. The verifier retains REA’s original JSON in `test-results/rea/` and checks the source digest and required package parts. Browser tests separately inspect exported WordprocessingML and reopen the edited file. The underlying interchange standard is [ECMA-376](https://ecma-international.org/publications-and-standards/standards/ecma-376/).
+
+## Contributing
+
+Keep project source and synthetic test fixtures in the public Quire Writer repository. Develop on a branch in the existing checkout. Keep collaboration data, local documents, customer uploads, credentials, and build output out of Git. Report which platforms and features you verified when proposing changes.
 
 [AGPL-3.0 license](LICENSE) · [Third-party notices and source](THIRD_PARTY_NOTICES.md)

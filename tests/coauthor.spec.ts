@@ -211,6 +211,7 @@ test('shares attachments live, keeps original bytes, and reconnects after the se
     await peer.getByRole('button', { name: 'Leave shared session', exact: true }).click();
     await expect(peer.locator('#notice')).toHaveText('Left the shared session. Your local draft is saved.');
     await peer.reload();
+    await expect(peer.locator('#save-label')).toHaveText('Saved on this device');
     panel = await openAttachments(peer);
     await expect(panel.getByRole('button', { name: 'Briefing.txt', exact: true })).toBeVisible();
     await expect(panel.getByRole('button', { name: 'After restart.txt', exact: true })).toBeVisible();
@@ -252,7 +253,8 @@ test('serializes concurrent attachment changes, deduplicates bytes, and handles 
     const remaining = await request.get(`${endpoint}/${second.id}`, { headers });
     expect(remaining.ok()).toBe(true);
     expect(await remaining.body()).toEqual(bytes);
-    expect((await request.delete(`${endpoint}/${second.id}`, { headers })).ok()).toBe(true);
+    const removed = await request.delete(`${endpoint}/${second.id}`, { headers });
+    expect(removed.ok(), removed.ok() ? undefined : `${removed.status()} ${await removed.text()}\n${server.diagnostics()}`).toBe(true);
     expect(await readdir(directory)).toEqual(['manifest.json']);
   } finally {
     await stopServer(server);

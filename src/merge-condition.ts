@@ -4,15 +4,16 @@ export const mergeComparisons = {
 } as const;
 
 export type MergeComparison = keyof typeof mergeComparisons;
-export type MergeCondition = { comparison: MergeComparison; compareTo: string; yes: string; no: string };
+export type ComparisonOptions = { comparison: MergeComparison; compareTo: string };
+export type MergeCondition = ComparisonOptions & { yes: string; no: string };
 type Operator = Exclude<MergeComparison, 'blank' | 'filled'>;
 
 // A Word field may contain other fields in its instruction, independently of
 // the runs that hold its cached result.
 export type RawInstruction = (string | RawInstruction)[];
 type Expression<Field> = { parts: (string | { field: Field })[]; quoted: boolean };
-export type ConditionalInstruction<Field> = {
-  left: Expression<Field>; operator: Operator; right: Expression<Field>;
+export type ComparisonInstruction<Field> = { left: Expression<Field>; operator: Operator; right: Expression<Field> };
+export type ConditionalInstruction<Field> = ComparisonInstruction<Field> & {
   yes: Expression<Field>; no?: Expression<Field>;
 };
 
@@ -34,22 +35,23 @@ function decimal(value: string): { sign: number; whole: string; fraction: string
   return { sign: whole || fraction ? (prefix === '-' ? -1 : 1) : 0, whole, fraction };
 }
 
-export function conditionalSource(condition: MergeCondition): { prefix: string; suffix: string } {
+export function comparisonSource(condition: ComparisonOptions): string {
   const blank = condition.comparison === 'blank' || condition.comparison === 'filled';
   const operator = condition.comparison === 'blank' ? '=' : condition.comparison === 'filled' ? '<>' : condition.comparison;
   const value = blank ? '' : condition.compareTo;
   const numeric = operator !== '=' && operator !== '<>' && decimal(value);
-  return {
-    prefix: ' IF ',
-    suffix: ' ' + operator + ' ' + (numeric ? value.trim() : quoteFieldText(value)) +
-      ' ' + quoteFieldText(condition.yes) + ' ' + quoteFieldText(condition.no) + ' ',
-  };
+  return ' ' + operator + ' ' + (numeric ? value.trim() : quoteFieldText(value));
 }
 
-export function parseConditional<Field>(
+export function conditionalSource(condition: MergeCondition): string {
+  return comparisonSource(condition) + ' ' + quoteFieldText(condition.yes) + ' ' + quoteFieldText(condition.no) + ' ';
+}
+
+function parseComparison<Field>(
   source: RawInstruction, nested: (instruction: RawInstruction) => Field | undefined,
-): ConditionalInstruction<Field> {
-  const invalid = () => new Error('The template contains an unsupported mail merge IF field. Use a comparison and two text results.');
+  keyword: 'IF' | 'NEXTIF' | 'SKIPIF',
+): { comparison: ComparisonInstruction<Field>; results: Expression<Field>[]; invalid: () => Error } {
+  const invalid = () => new Error(`The template contains an unsupported mail merge ${keyword} field.`);
   const tokens: Expression<Field>[] = [];
   let parts: Expression<Field>['parts'] = [];
   let text = '';
@@ -89,17 +91,35 @@ export function parseConditional<Field>(
   }
   if (inQuotes) throw invalid();
   saveToken();
-  if (tokens.length >= 7 && tokens.at(-2)?.parts[0] === '\\*' &&
-      String(tokens.at(-1)?.parts[0]).toUpperCase() === 'MERGEFORMAT') tokens.splice(-2);
-  const [keyword, left, comparison, right, yes, no, extra] = tokens;
+  const format = tokens.at(-1);
+  if (tokens.length >= 6 && tokens.at(-2)?.parts[0] === '\\*' && format?.parts.length === 1 &&
+      String(format.parts[0]).toUpperCase() === 'MERGEFORMAT') tokens.splice(-2);
+  const [first, left, comparison, right, ...results] = tokens;
   const operator = comparison?.parts[0];
-  if (String(keyword?.parts[0]).toUpperCase() !== 'IF' || !left || !right || !yes || extra ||
+  if (first?.quoted || first?.parts.length !== 1 || String(first.parts[0]).toUpperCase() !== keyword || !left || !right ||
       !comparison || comparison.quoted || comparison.parts.length !== 1 || typeof operator !== 'string' ||
       !['=', '<>', '>', '>=', '<', '<='].includes(operator)) throw invalid();
-  return { left, operator: operator as Operator, right, yes, no };
+  return { comparison: { left, operator: operator as Operator, right }, results, invalid };
 }
 
-export function conditionalFields<Field>(condition: ConditionalInstruction<Field>): Field[] {
+export function parseConditional<Field>(
+  source: RawInstruction, nested: (instruction: RawInstruction) => Field | undefined,
+): ConditionalInstruction<Field> {
+  const { comparison, results, invalid } = parseComparison(source, nested, 'IF');
+  const [yes, no, extra] = results;
+  if (!yes || extra) throw invalid();
+  return { ...comparison, yes, no };
+}
+
+export function parseRecordComparison<Field>(
+  source: RawInstruction, nested: (instruction: RawInstruction) => Field | undefined, keyword: 'NEXTIF' | 'SKIPIF',
+): ComparisonInstruction<Field> {
+  const { comparison, results, invalid } = parseComparison(source, nested, keyword);
+  if (results.length) throw invalid();
+  return comparison;
+}
+
+export function comparisonFields<Field>(condition: ComparisonInstruction<Field> & Partial<Pick<ConditionalInstruction<Field>, 'yes' | 'no'>>): Field[] {
   return [condition.left, condition.right, condition.yes, condition.no].flatMap((expression) =>
     expression?.parts.flatMap((part) => typeof part === 'string' ? [] : [part.field]) ?? []);
 }
@@ -138,24 +158,26 @@ function wildcardMatches(text: string, pattern: string): boolean {
   return token === tokens.length;
 }
 
-export function evaluateConditional<Field>(
-  condition: ConditionalInstruction<Field>, evaluate: (field: Field) => string,
-): string {
-  const evaluateExpression = (expression?: Expression<Field>) => expression?.parts
-    .map((part) => typeof part === 'string' ? part : evaluate(part.field)).join('') ?? '';
-  const left = evaluateExpression(condition.left).toLowerCase();
-  const right = evaluateExpression(condition.right).toLowerCase();
+function evaluateExpression<Field>(expression: Expression<Field> | undefined, evaluate: (field: Field) => string): string {
+  return expression?.parts.map((part) => typeof part === 'string' ? part : evaluate(part.field)).join('') ?? '';
+}
+
+export function comparisonMatches<Field>(condition: ComparisonInstruction<Field>, evaluate: (field: Field) => string): boolean {
+  const left = evaluateExpression(condition.left, evaluate).toLowerCase();
+  const right = evaluateExpression(condition.right, evaluate).toLowerCase();
   const { operator } = condition;
   const comparison = !condition.right.quoted ? compareNumbers(decimal(left), decimal(right)) : undefined;
   const order = comparison ?? compareText(left, right);
-  let match: boolean;
   switch (operator) {
-    case '=': match = /[*?]/.test(right) ? wildcardMatches(left, right) : order === 0; break;
-    case '<>': match = /[*?]/.test(right) ? !wildcardMatches(left, right) : order !== 0; break;
-    case '>': match = order > 0; break;
-    case '>=': match = order >= 0; break;
-    case '<': match = order < 0; break;
-    case '<=': match = order <= 0; break;
+    case '=': return /[*?]/.test(right) ? wildcardMatches(left, right) : order === 0;
+    case '<>': return /[*?]/.test(right) ? !wildcardMatches(left, right) : order !== 0;
+    case '>': return order > 0;
+    case '>=': return order >= 0;
+    case '<': return order < 0;
+    case '<=': return order <= 0;
   }
-  return evaluateExpression(match ? condition.yes : condition.no);
+}
+
+export function evaluateConditional<Field>(condition: ConditionalInstruction<Field>, evaluate: (field: Field) => string): string {
+  return evaluateExpression(comparisonMatches(condition, evaluate) ? condition.yes : condition.no, evaluate);
 }

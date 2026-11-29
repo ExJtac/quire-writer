@@ -939,9 +939,9 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       if (current && engine) {
         const session = current;
         mailMerge.open({
-          insert: (field, options) => {
+          insert: (insertion) => {
             if (modeInput.value !== 'editing') throw new Error('Switch to Editing to insert a merge field.');
-            insertMergeField(engine, field, options);
+            return insertMergeField(engine, insertion);
           },
           save: async (recipients, selectedRow) => {
             const template = await engine.export({ commentsType: 'external', triggerDownload: false });

@@ -1,4 +1,4 @@
-import { mergePictures, previewCondition, readCsvRecipients, type MergeFieldOptions, type MergePicture } from './mail-merge';
+import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeInsertion, type MergePicture } from './mail-merge';
 import { mergeComparisons, type MergeComparison, type MergeCondition } from './merge-condition';
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
@@ -47,6 +47,17 @@ export const mailMergeMarkup = `
           <p id="merge-conditional-preview" class="dialog-hint" hidden>Recipient result <output id="merge-result"></output></p>
           <div class="merge-control"><button type="button" id="merge-insert-if">Insert conditional text</button></div>
         </details>
+        <details class="merge-options-group" id="merge-record-rules">
+          <summary>Record rules</summary>
+          <label>Rule <select id="merge-rule"></select></label>
+          <div id="merge-rule-condition" hidden>
+            <label>Rule field <select id="merge-rule-field"></select></label>
+            <label>Rule comparison <select id="merge-rule-comparison"></select></label>
+            <label id="merge-rule-value-label">Rule value <input id="merge-rule-value" type="text" maxlength="240"></label>
+          </div>
+          <p id="merge-rule-hint" class="dialog-hint"></p>
+          <div class="merge-control"><button type="button" id="merge-insert-rule">Insert rule</button></div>
+        </details>
         <details class="merge-options-group">
           <summary>Filter and sort recipients</summary>
           <label>Filter column <select id="merge-filter-column"></select></label>
@@ -67,7 +78,7 @@ export const mailMergeMarkup = `
   </dialog>`;
 
 type MergeActions = {
-  insert: (name: string, options: MergeFieldOptions | MergeCondition) => void;
+  insert: (insertion: MergeInsertion) => () => void;
   save: (recipients: Recipients, selectedRow?: number) => Promise<boolean>;
 };
 
@@ -96,6 +107,16 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const no = dialog.querySelector<HTMLTextAreaElement>('#merge-condition-no')!;
   const conditionPreview = dialog.querySelector<HTMLElement>('#merge-conditional-preview')!;
   const conditionResult = dialog.querySelector<HTMLOutputElement>('#merge-result')!;
+  const recordOptions = dialog.querySelector<HTMLDetailsElement>('#merge-record-rules')!;
+  const rule = dialog.querySelector<HTMLSelectElement>('#merge-rule')!;
+  const ruleCondition = dialog.querySelector<HTMLElement>('#merge-rule-condition')!;
+  const ruleField = dialog.querySelector<HTMLSelectElement>('#merge-rule-field')!;
+  const ruleComparison = dialog.querySelector<HTMLSelectElement>('#merge-rule-comparison')!;
+  const ruleValueLabel = dialog.querySelector<HTMLElement>('#merge-rule-value-label')!;
+  const ruleValue = dialog.querySelector<HTMLInputElement>('#merge-rule-value')!;
+  const ruleHint = dialog.querySelector<HTMLElement>('#merge-rule-hint')!;
+  for (const [value, label] of Object.entries(recordRules)) rule.add(new Option(label, value));
+  for (const [value, label] of Object.entries(mergeComparisons)) ruleComparison.add(new Option(label, value));
   const filter = dialog.querySelector<HTMLSelectElement>('#merge-filter-column')!;
   const search = dialog.querySelector<HTMLInputElement>('#merge-search')!;
   const sort = dialog.querySelector<HTMLSelectElement>('#merge-sort-column')!;
@@ -105,6 +126,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const status = dialog.querySelector('#merge-status')!;
   const insert = dialog.querySelector<HTMLButtonElement>('#merge-insert')!;
   const insertCondition = dialog.querySelector<HTMLButtonElement>('#merge-insert-if')!;
+  const insertRule = dialog.querySelector<HTMLButtonElement>('#merge-insert-rule')!;
   const single = dialog.querySelector<HTMLButtonElement>('#merge-one')!;
   const all = dialog.querySelector<HTMLButtonElement>('#merge-all')!;
   const close = dialog.querySelector<HTMLButtonElement>('#merge-close')!;
@@ -120,6 +142,19 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
 
   function condition(): MergeCondition {
     return { comparison: comparison.value as MergeComparison, compareTo: compareTo.value, yes: yes.value, no: no.value };
+  }
+
+  function updateRule() {
+    const kind = rule.value as keyof typeof recordRules;
+    ruleCondition.hidden = kind !== 'NEXTIF' && kind !== 'SKIPIF';
+    ruleValueLabel.hidden = ruleComparison.value === 'blank' || ruleComparison.value === 'filled';
+    ruleHint.textContent = {
+      MERGEREC: 'Position in the filtered and sorted recipient list.',
+      MERGESEQ: 'Counts records included in this export.',
+      NEXT: 'Starts using the next recipient in the same document.',
+      NEXTIF: 'Continues in the same document when the comparison matches. Otherwise the next record starts a new document.',
+      SKIPIF: 'Drops this document when the comparison matches.',
+    }[kind];
   }
 
   function updateCondition(row = visible?.rows[recipient.valueAsNumber - 1]) {
@@ -182,13 +217,15 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   function render() {
     options.hidden = !recipients;
     field.replaceChildren();
+    ruleField.replaceChildren();
     filter.replaceChildren(new Option('Any column', ''));
     sort.replaceChildren(new Option('Source order', ''));
     for (const name of recipients?.columns ?? []) {
-      for (const control of [field, filter, sort]) control.add(new Option(name, name));
+      for (const control of [field, ruleField, filter, sort]) control.add(new Option(name, name));
     }
     search.value = '';
     order.value = 'ascending';
+    updateRule();
     applyRecipientOptions();
   }
 
@@ -200,7 +237,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   function enable(locked: boolean) {
     busy = locked;
     for (const control of [source, sheet, range, namedRange, applyRange, field, before, after, capitalization, picture, comparison, compareTo, yes, no,
-      filter, search, sort, order, insert, insertCondition, close]) {
+      filter, search, sort, order, insert, insertCondition, rule, ruleField, ruleComparison, ruleValue, insertRule, close]) {
       control.disabled = locked;
     }
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
@@ -326,10 +363,11 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   for (const control of [filter, sort, order]) control.addEventListener('change', applyRecipientOptions);
   search.addEventListener('input', applyRecipientOptions);
   recipient.addEventListener('input', updatePreview);
-  function insertField(fieldOptions: MergeFieldOptions | MergeCondition): void {
+  function insertField(insertion: MergeInsertion): void {
     try {
-      actions?.insert(field.value, fieldOptions);
+      const focusEditor = actions?.insert(insertion);
       dialog.close();
+      focusEditor?.();
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
@@ -337,12 +375,22 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   insert.addEventListener('click', () => {
     const letterCase = capitalization.value === 'Upper' || capitalization.value === 'Lower' ? capitalization.value : '';
     const selected = Object.hasOwn(mergePictures, picture.value) ? picture.value as MergePicture : '';
-    insertField({ before: before.value, after: after.value, letterCase, picture: selected });
+    insertField({ kind: 'field', name: field.value,
+      options: { before: before.value, after: after.value, letterCase, picture: selected } });
   });
   for (const control of [field, comparison, compareTo, yes, no]) control.addEventListener('input', () => updateCondition());
   insertCondition.addEventListener('click', () => {
     if (!yes.value && !no.value) showStatus('Enter text for at least one result.', true);
-    else insertField(condition());
+    else insertField({ kind: 'conditional', name: field.value, condition: condition() });
+  });
+  rule.addEventListener('change', updateRule);
+  ruleComparison.addEventListener('change', updateRule);
+  insertRule.addEventListener('click', () => {
+    const kind = rule.value as keyof typeof recordRules;
+    if (kind === 'NEXTIF' || kind === 'SKIPIF') {
+      insertField({ kind, name: ruleField.value,
+        condition: { comparison: ruleComparison.value as MergeComparison, compareTo: ruleValue.value } });
+    } else insertField({ kind });
   });
   single.addEventListener('click', () => exportRecipients(recipient.valueAsNumber - 1));
   all.addEventListener('click', () => exportRecipients());
@@ -358,6 +406,10 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       compareTo.value = yes.value = no.value = '';
       comparison.value = '=';
       conditional.open = false;
+      rule.value = 'MERGEREC';
+      ruleComparison.value = '=';
+      ruleValue.value = '';
+      recordOptions.open = false;
       enable(false);
       render();
     },

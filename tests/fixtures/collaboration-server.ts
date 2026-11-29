@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 
-export type Server = { child: ChildProcess; address: string };
+export type Server = { child: ChildProcess; address: string; diagnostics: () => string };
 
 export function startServer(storage: string, port = 0): Promise<Server> {
   const child = spawn(process.execPath, ['scripts/serve-collaboration.mjs'], {
@@ -21,7 +21,7 @@ export function startServer(storage: string, port = 0): Promise<Server> {
       const address = /Quire collaboration listening on (ws:\/\/127\.0\.0\.1:\d+)\r?\n/.exec(stdout)?.[1];
       if (!address) return;
       clearTimeout(timeout);
-      resolve({ child, address });
+      resolve({ child, address, diagnostics: () => stderr });
     });
     child.once('error', (error) => {
       clearTimeout(timeout);

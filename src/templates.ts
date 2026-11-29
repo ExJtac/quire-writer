@@ -1,6 +1,6 @@
 import type { DocumentBlock, DocumentPalette } from './docx';
 
-type TemplateCategory = 'Planning' | 'Reporting' | 'Writing' | 'Operations';
+type TemplateCategory = 'Planning' | 'Reporting' | 'Writing' | 'Operations' | 'Education';
 export type DocumentTemplate = {
   id: string;
   name: string;
@@ -220,6 +220,97 @@ export const templates: readonly DocumentTemplate[] = [
       ['Heading1', 'What people need to know'], ['Normal', '[Include eligibility, dates, locations, and links readers need.]'],
       ['Heading1', 'What to do next'], ['TemplateNote', '[Give a specific action, its deadline, and where to get help.]'],
       ['Heading1', 'Contact'], ['Normal', '[Named team or person] — [Contact details and hours]'],
+    ],
+  },
+  {
+    id: 'grant-proposal', name: 'Grant proposal', category: 'Planning',
+    description: 'Connect a funding request to community needs, measurable outcomes, and a budget.', palette: ocean,
+    blocks: [
+      ['TemplateMeta', '[Applicant]   /   [Funding opportunity]   /   [Requested amount]'],
+      ['Title', 'Grant proposal'], ['Subtitle', '[Project name and the community it will serve]'],
+      ['Heading1', 'Need and evidence'], ['Normal', '[Describe who identified the need, what the evidence shows, and where the gaps are.]'],
+      ['Heading1', 'Delivery and outcomes'],
+      { widths: [33, 31, 36], rows: [['Activity and owner', 'Expected outcome', 'Measure and date'], ['[Activity and partner]', '[Change for participants]', '[Baseline, target, and date]']] },
+      ['Heading1', 'Budget and justification'],
+      { widths: [29, 22, 49], rows: [['Expense', 'Amount', 'Basis for estimate'], ['[Budget item]', '[Amount]', '[Unit cost × quantity or quote reference]'], ['Total request', '[Total]', '[Matching funds, if applicable]']] },
+      ['Heading1', 'After the grant'], ['Normal', '[Identify how the work or its outcomes will continue after funding ends.]'],
+    ],
+  },
+  {
+    id: 'release-notes', name: 'Software release notes', category: 'Reporting',
+    description: 'Publish user-facing changes, upgrade steps, and known limitations.', palette: slate,
+    blocks: [
+      ['TemplateMeta', '[Product]   /   [Version]   /   [Release date]'],
+      ['Title', 'Release notes'], ['Subtitle', '[Summarize the change that matters most to users.]'],
+      ['Heading1', 'What you can do now'], ['Normal', '[Describe the task, where to find it, and any requirements.]'],
+      ['Heading1', 'Fixes'], ['Normal', '[Name the affected workflow and what now works as expected.]'],
+      ['Heading1', 'Upgrade and compatibility'],
+      { widths: [27, 45, 28], rows: [['Who is affected', 'Action before upgrading', 'How to verify'], ['[Users on version or platform]', '[Backup or migration step]', '[Expected result]']] },
+      ['Heading1', 'Known issues'], ['TemplateNote', '[Name the affected versions, the symptom, and a workaround if one is available.]'],
+    ],
+  },
+  {
+    id: 'documentary-storyboard', name: 'Documentary storyboard', category: 'Writing',
+    description: 'Shape a story from shots, interview audio, and supporting evidence.', palette: ink,
+    blocks: [
+      ['TemplateMeta', '[Working title]   /   [Producer]   /   [Target runtime]'],
+      ['Title', 'Documentary storyboard'], ['Subtitle', '[The question the film follows and whose perspective guides it]'],
+      ['Heading1', 'Opening sequence'], ['TemplateNote', '[Choose a specific image and sound that put the viewer in the scene.]'],
+      ['Heading1', 'Picture and sound'],
+      { widths: [15, 30, 28, 27], rows: [['Timecode', 'Picture', 'Sound', 'Source or filename'], ['[00:00]', '[Opening shot]', '[Ambient sound]', '[Clip or attached file]'], ['[00:30]', '[Cutaway]', '[Interview excerpt]', '[Recording and timecode]']] },
+      ['Heading1', 'Fact and rights checks'], ['Normal', '[Claim or asset] — [Evidence or permission] — [Owner]'],
+      ['Heading1', 'Captions and accessibility'], ['Normal', '[Flag names, non-speech sounds, and visual details that need explanation.]'],
+    ],
+  },
+  {
+    id: 'plain-language-policy', name: 'Plain-language policy', category: 'Operations',
+    description: 'Explain who a policy applies to, what people must do, and where they can get help.', palette: forest,
+    blocks: [
+      ['TemplateMeta', '[Policy owner]   /   [Effective date]   /   [Next review]'],
+      ['Title', '[Policy name]'], ['Subtitle', '[Explain the practical reason for the policy in one sentence.]'],
+      ['Heading1', 'Who this applies to'], ['Normal', '[List the people, places, or situations covered by this policy.]'],
+      ['Heading1', 'What you need to do'],
+      { widths: [33, 41, 26], rows: [['When this happens', 'Take this action', 'Get help from'], ['[Situation]', '[Required action and deadline]', '[Team or contact]']] },
+      ['Heading1', 'Exceptions and accommodations'], ['Normal', '[Explain how to request an exception or accommodation and who reviews it.]'],
+      ['Heading1', 'Changes and questions'], ['TemplateNote', '[Record the last change and give readers a clear point of contact.]'],
+    ],
+  },
+  {
+    id: 'lesson-plan', name: 'Lesson plan', category: 'Education',
+    description: 'Build a lesson around what learners will demonstrate and how you will check it.', palette: ocean,
+    blocks: [
+      ['TemplateMeta', '[Course]   /   [Learner level]   /   [Duration]'],
+      ['Title', 'Lesson plan'], ['Subtitle', '[Topic and how it connects to prior learning]'],
+      ['Heading1', 'Learning objective'], ['TemplateNote', 'By the end, learners can [observable action] using [materials or conditions].'],
+      ['Heading1', 'Teaching sequence'],
+      { widths: [19, 37, 44], rows: [['Time', 'Activity', 'What to look for'], ['[Minutes]', 'Model the task', '[What learners notice or describe]'], ['[Minutes]', 'Guided practice', '[Evidence to gather while circulating]'], ['[Minutes]', 'Independent check', '[What a successful response includes]']] },
+      ['Heading1', 'Access and adaptations'], ['Normal', '[Offer ways to take in the material and demonstrate learning.]'],
+      ['Heading1', 'Use the results'], ['Normal', '[Decide when to reteach, extend, or move to the next objective.]'],
+    ],
+  },
+  {
+    id: 'workshop-facilitator', name: 'Workshop facilitator guide', category: 'Education',
+    description: 'Prepare an accessible workshop with facilitator cues and a record of what participants produce.', palette: plum,
+    blocks: [
+      ['TemplateMeta', '[Workshop]   /   [Facilitator]   /   [Date and location]'],
+      ['Title', 'Workshop facilitator guide'], ['Subtitle', '[What participants will make or decide together]'],
+      ['Heading1', 'Before participants arrive'], ['Normal', '[Confirm materials, accessible formats, room or meeting setup, and breakout instructions.]'],
+      ['Heading1', 'Facilitator cues'],
+      { widths: [16, 32, 29, 23], rows: [['Time', 'Say or do', 'Participant activity', 'Capture'], ['[Minutes]', '[Opening prompt]', '[Pairs or individual work]', '[First ideas]'], ['[Minutes]', '[Transition and instructions]', '[Small-group task]', '[Decisions]'], ['[Minutes]', '[Debrief question]', '[Reflect and share]', '[Next actions]']] },
+      ['Heading1', 'If the group needs more time'], ['TemplateNote', '[Choose which activity to shorten and how participants can contribute afterward.]'],
+    ],
+  },
+  {
+    id: 'study-guide', name: 'Study guide', category: 'Education',
+    description: 'Turn course material into retrieval practice and a schedule for review.', palette: rust,
+    blocks: [
+      ['TemplateMeta', '[Course]   /   [Topic or unit]   /   [Assessment date]'],
+      ['Title', 'Study guide'], ['Subtitle', '[What you want to be able to explain, solve, or demonstrate]'],
+      ['Heading1', 'Recall before checking'], ['Normal', '[Write a question from memory. Answer it before consulting your notes.]'],
+      ['Heading1', 'Practice and feedback'],
+      { widths: [33, 38, 29], rows: [['Prompt or problem', 'What I missed and why', 'Try again on'], ['[Question or example]', '[Correction in my own words]', '[Date]'], ['[A variation of the problem]', '[How my approach changed]', '[Date]']] },
+      ['Heading1', 'Explain a connection'], ['TemplateNote', '[Connect two ideas with a specific example. Say where the comparison stops being useful.]'],
+      ['Heading1', 'Questions to bring to class'], ['Normal', '[Describe where you got stuck and include an example of your attempt.]'],
     ],
   },
 ];

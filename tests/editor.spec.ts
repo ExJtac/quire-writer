@@ -408,6 +408,112 @@ test('previews conditional text and merges both results after reopening a Word t
   expect(outputs.join('')).not.toMatch(/fldChar|MERGEFIELD|«If/);
 });
 
+test('authors record rules and keeps record numbers distinct from merge sequence numbers', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Ordered merge');
+  const recipients = {
+    name: 'ordered.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Name,Rank,Region,Include\nCam,3,South,yes\nBea,2,South,no\nAri,1,South,yes\nDrew,0,North,yes'),
+  };
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
+  await merge.getByText('Record rules', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('SKIPIF');
+  await merge.getByLabel('Rule field').selectOption('Include');
+  await merge.getByLabel('Rule value').fill('no');
+  await merge.getByRole('button', { name: 'Insert rule' }).click();
+  await expect(merge).toBeHidden();
+  await page.keyboard.insertText('Record ');
+  await openMailMerge(page);
+  await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGEREC');
+  await merge.getByRole('button', { name: 'Insert rule' }).click();
+  await expect(merge).toBeHidden();
+  await page.keyboard.insertText(' / sequence ');
+  await openMailMerge(page);
+  await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGESEQ');
+  await merge.getByRole('button', { name: 'Insert rule' }).click();
+  await expect(merge).toBeHidden();
+  await page.keyboard.insertText(' / recipient ');
+  await openMailMerge(page);
+  await merge.getByRole('button', { name: 'Insert field', exact: true }).click();
+  await expect(merge).toBeHidden();
+
+  const template = await captureDocx(page, info, 'ordered-template.docx');
+  const source = await template.file('word/document.xml')!.async('string');
+  expect(source).toMatch(/SKIPIF[^]*?MERGEFIELD\s+&quot;Include&quot;[^]*?MERGEREC[^]*?MERGESEQ/);
+  await openFile(page, 'Ordered merge.docx', await readFile(info.outputPath('ordered-template.docx')));
+  await page.reload();
+  await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByLabel('Filter column').selectOption('Region');
+  await merge.getByLabel('Contains').fill('south');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Rank');
+  await merge.getByLabel('Preview recipient').fill('2');
+  await expect(merge.locator('#merge-preview')).toContainText('Bea');
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await expect(merge.getByRole('status')).toHaveText('The template’s record rules produce no document for the selected recipient.');
+
+  await merge.getByLabel('Preview recipient').fill('3');
+  const singleDownload = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save recipient DOCX' }).click();
+  await (await singleDownload).saveAs(info.outputPath('ordered-single.docx'));
+  const single = await JSZip.loadAsync(await readFile(info.outputPath('ordered-single.docx')));
+  const readable = (xml: string) => Array.from(xml.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (part) => part[1]).join('');
+  expect(readable(await single.file('word/document.xml')!.async('string'))).toContain('Record 3 / sequence 1 / recipient Cam');
+
+  const batchDownload = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await batchDownload).saveAs(info.outputPath('ordered-batch.zip'));
+  const batch = await JSZip.loadAsync(await readFile(info.outputPath('ordered-batch.zip')));
+  expect(Object.keys(batch.files)).toEqual(['Ordered merge - 1.docx', 'Ordered merge - 3.docx']);
+  const merged = await Promise.all(Object.values(batch.files).map(async (file) => {
+    const doc = await JSZip.loadAsync(await file.async('nodebuffer'));
+    return doc.file('word/document.xml')!.async('string');
+  }));
+  expect(merged.map(readable)).toEqual(['Record 1 / sequence 1 / recipient Ari', 'Record 3 / sequence 2 / recipient Cam']);
+  expect(merged.join('')).not.toMatch(/fldChar|fldSimple|instrText|Bea|Drew/);
+});
+
+test('groups recipients in an imported Word label table using Next and Next If', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Label source');
+  const template = await captureDocx(page, info, 'label-source.docx');
+  const body = await template.file('word/document.xml')!.async('string');
+  const begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>';
+  const end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+  const instruction = (value: string) => `<w:r><w:instrText xml:space="preserve">${value}</w:instrText></w:r>`;
+  const simple = (value: string, cached = '') =>
+    `<w:fldSimple w:instr="${value}"><w:r><w:t>${cached}</w:t></w:r></w:fldSimple>`;
+  const advanceIf = begin + instruction(' NEXTIF ') + begin + instruction(' MERGEFIELD Flag ') + end +
+    instruction(' = "continue" ') + end;
+  const label = simple('MERGEFIELD Name', 'Name') + simple('MERGESEQ', '1');
+  const cell = (fields: string) => '<w:tc><w:tcPr><w:tcW w:w="2700" w:type="dxa"/></w:tcPr><w:p>' + fields + '</w:p></w:tc>';
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="8100" w:type="dxa"/></w:tblPr><w:tblGrid>' +
+    '<w:gridCol w:w="2700"/>'.repeat(3) + '</w:tblGrid><w:tr>' +
+    cell(label) + cell(advanceIf + label) + cell(simple('NEXT') + label) + '</w:tr></w:tbl><w:p/>';
+  template.file('word/document.xml', body.replace(/(<w:body>)[^]*?(<w:sectPr\b)/, '$1' + table + '$2'));
+  await openFile(page, 'Table labels.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'labels.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Name,Flag\nAda,stop\nBen,continue\nCam,stop\nDan,stop\nEli,continue'),
+  });
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save all as ZIP' }).click();
+  await (await downloading).saveAs(info.outputPath('table-labels.zip'));
+  const archive = await JSZip.loadAsync(await readFile(info.outputPath('table-labels.zip')));
+  expect(Object.keys(archive.files)).toEqual(['Table labels - 1.docx', 'Table labels - 2.docx', 'Table labels - 5.docx']);
+  const labels = await Promise.all(Object.values(archive.files).map(async (file) => {
+    const doc = await JSZip.loadAsync(await file.async('nodebuffer'));
+    const xml = await doc.file('word/document.xml')!.async('string');
+    expect(xml).not.toMatch(/fldChar|fldSimple|instrText/);
+    return Array.from(xml.matchAll(/<w:tc(?:\s[^>]*)?>([^]*?)<\/w:tc>/g),
+      (entry) => Array.from(entry[1].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (text) => text[1]).join(''));
+  }));
+  expect(labels).toEqual([['Ada1', '', ''], ['Ben2', 'Cam3', 'Dan4'], ['Eli5', '', '']]);
+});
+
 test('merges a native conditional footer with wildcard matching and fields in a result', async ({ page }, info) => {
   await openWorkspace(page);
   await blankDocument(page, 'Footer template');
@@ -457,9 +563,9 @@ test('creates independent drafts from the template gallery and exports the origi
     await expect(gallery).toBeVisible();
   }
   await openGallery();
-  await expect(gallery.locator('.template-card:visible')).toHaveCount(16);
+  await expect(gallery.getByRole('button', { name: 'Documentary storyboard', exact: true })).toBeVisible();
   await gallery.getByRole('combobox', { name: 'Category' }).selectOption('Reporting');
-  await expect(gallery.locator('.template-card:visible')).toHaveCount(4);
+  await expect(gallery.getByRole('button', { name: 'Documentary storyboard', exact: true })).toBeHidden();
   await gallery.getByRole('button', { name: 'Site visit report', exact: true }).click();
   const name = page.getByRole('textbox', { name: 'Document name' });
   await expect(name).toHaveValue('Site visit report');
@@ -503,6 +609,29 @@ test('searches template names and headings across the expanded gallery and expor
   const body = await docx.file('word/document.xml')!.async('string');
   expect(body).toMatch(/<w:tbl>[\s\S]*?Evidence required[\s\S]*?<\/w:tbl>/);
   expect(body).toContain('Monitor and respond');
+});
+
+test('starts a facilitator guide from Education and reuses its Word template', async ({ page }, info) => {
+  await openWorkspace(page);
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+  const gallery = page.getByRole('dialog', { name: 'Templates' });
+  await gallery.getByRole('combobox', { name: 'Category' }).selectOption('Education');
+  await expect(gallery.getByRole('button', { name: 'Lesson plan', exact: true })).toBeVisible();
+  await expect(gallery.getByRole('button', { name: 'Study guide', exact: true })).toBeVisible();
+  await expect(gallery.getByRole('button', { name: 'Grant proposal', exact: true })).toBeHidden();
+  await gallery.getByRole('searchbox', { name: 'Search templates' }).fill('facilitator cues');
+  await expect(gallery.getByRole('button', { name: 'Lesson plan', exact: true })).toBeHidden();
+  await gallery.getByRole('button', { name: 'Workshop facilitator guide', exact: true }).click();
+  await expect(editable(page)).toContainText('Participant activity');
+  const name = 'Workshop facilitator guide.dotx';
+  const buffer = await saveFromFileMenu(page, info, 'Save Word template (.dotx)…', name);
+  const word = await JSZip.loadAsync(buffer);
+  expect(await word.file('[Content_Types].xml')!.async('string')).toContain(dotxMain);
+  expect(await word.file('word/document.xml')!.async('string')).toMatch(/<w:tbl>[\s\S]*?Participant activity[\s\S]*?<\/w:tbl>/);
+  await page.locator('#file-input').setInputFiles({ name: 'Community workshop.dotx', mimeType: dotxMime, buffer });
+  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Community workshop');
+  await expect(editable(page)).toContainText('If the group needs more time');
 });
 
 test('exports and opens a reusable DOTX template with its table, styles, and attachment', async ({ page }, info) => {
