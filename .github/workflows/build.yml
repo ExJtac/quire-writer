@@ -76,7 +76,9 @@ jobs:
         run: choco install libreoffice-fresh -y --no-progress
       - name: Install LibreOffice on macOS
         if: runner.os == 'macOS'
-        run: brew install --cask libreoffice
+        run: |
+          brew update
+          brew install --cask libreoffice
       - name: Smoke-test packaged Linux application
         if: runner.os == 'Linux'
         env:
