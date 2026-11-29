@@ -1082,16 +1082,10 @@ test('inserts live page-number and total-page fields into a footer', async ({ pa
   const bounds = await footerText.boundingBox();
   expect(bounds).not.toBeNull();
   await page.mouse.dblclick(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
-  await expect.poll(async () => {
-    await page.keyboard.press('ArrowRight');
-    return page.evaluate(() => {
-      const selection = document.getSelection();
-      return document.activeElement?.classList.contains('sd-header-footer') &&
-        selection?.isCollapsed && selection.anchorNode?.textContent === 'Page' &&
-        selection.anchorOffset === 'Page'.length;
-    });
-  }).toBe(true);
-  await page.keyboard.press('Space');
+  await expect(page.locator('.sd-header-footer[contenteditable="true"]')).toBeFocused();
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect.poll(() => page.evaluate(() => document.getSelection()?.toString().trim())).toBe('Page');
+  await page.keyboard.insertText('Page ');
   await expect.poll(() => page.evaluate(() => document.activeElement?.textContent)).toMatch(/^Page[ \u00a0]$/);
   await page.locator('.quick-menu summary').click();
   await page.getByRole('button', { name: 'Insert page number', exact: true }).click();
