@@ -51,7 +51,9 @@ async function saveFromFileMenu(page: Page, info: TestInfo, action: string, file
   const downloading = page.waitForEvent('download');
   await page.getByRole('button', { name: action, exact: true }).click();
   const download = await downloading;
-  expect(download.suggestedFilename()).toBe(filename);
+  await expect(page.locator('#notice')).toHaveText(`Download started for ${filename}`);
+  // WebKit on GTK can replace spaces in the suggested filename.
+  expect([filename, filename.replace(/ /g, '_')]).toContain(download.suggestedFilename());
   const path = info.outputPath(filename);
   await download.saveAs(path);
   return readFile(path);
