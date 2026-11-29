@@ -105,6 +105,13 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   await click('[data-action="attachments"]');
   await execute(() => {
     const report = (data) => navigator.sendBeacon('/_safari_media_events', JSON.stringify(data));
+    if (typeof MediaSource !== 'undefined') {
+      const addSourceBuffer = MediaSource.prototype.addSourceBuffer;
+      MediaSource.prototype.addSourceBuffer = function (type) {
+        report({ event: 'sourcebuffer', type });
+        return addSourceBuffer.call(this, type);
+      };
+    }
     for (const event of ['loadstart', 'loadedmetadata', 'playing', 'timeupdate', 'error']) {
       document.addEventListener(event, ({ target }) => {
         if (!(target instanceof HTMLVideoElement) || !target.closest('#attachment-preview')) return;

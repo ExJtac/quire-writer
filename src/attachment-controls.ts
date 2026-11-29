@@ -1,4 +1,5 @@
 import { attachmentPreview, fileSize, type Attachment } from './attachments';
+import { webmSourceType } from './webm-preview';
 
 export const attachmentMarkup = `
   <dialog id="attachment-dialog" class="app-dialog attachment-dialog" aria-labelledby="attachment-title">
@@ -77,22 +78,22 @@ export function bindAttachments(dialog: HTMLDialogElement) {
     previewUrl = undefined;
   }
 
-  function streamWebmPreview(media: HTMLVideoElement, bytes: ArrayBuffer, revision: number, unavailable: () => void): void {
+  function streamWebmPreview(media: HTMLVideoElement, bytes: ArrayBuffer, mime: string, revision: number, fallback: () => void): void {
     const source = new MediaSource();
     source.addEventListener('sourceopen', () => {
       if (revision !== previewRevision) return;
       try {
-        const buffer = source.addSourceBuffer('video/webm');
-        buffer.addEventListener('error', unavailable, { once: true });
+        const buffer = source.addSourceBuffer(mime);
+        buffer.addEventListener('error', fallback, { once: true });
         buffer.addEventListener('updateend', () => {
           if (revision === previewRevision && source.readyState === 'open') source.endOfStream();
         }, { once: true });
         buffer.appendBuffer(bytes);
       } catch {
-        unavailable();
+        fallback();
       }
     }, { once: true });
-    media.addEventListener('error', unavailable, { once: true });
+    media.addEventListener('error', fallback, { once: true });
     const streamUrl = URL.createObjectURL(source);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     previewUrl = streamUrl;
@@ -137,13 +138,18 @@ export function bindAttachments(dialog: HTMLDialogElement) {
       preview.append(media);
       // WebKit can decode WebM through MediaSource when it cannot load the same file as a Blob URL.
       if (format.mime === 'video/webm' && media instanceof HTMLVideoElement && navigator.vendor === 'Apple Computer, Inc.' &&
-          typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(format.mime)) {
-        try {
-          streamWebmPreview(media, bytes, revision, useBlob);
-        } catch {
-          useBlob();
+          typeof MediaSource !== 'undefined') {
+        const mime = [webmSourceType(bytes), format.mime].find((type) => type && MediaSource.isTypeSupported(type));
+        if (mime) {
+          try {
+            streamWebmPreview(media, bytes, mime, revision, useBlob);
+          } catch {
+            useBlob();
+          }
+          return;
         }
-      } else useBlob();
+      }
+      useBlob();
     } catch (error) {
       if (revision === previewRevision) previewStatus.textContent = error instanceof Error ? error.message : String(error);
     }
