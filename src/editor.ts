@@ -89,6 +89,10 @@ function presentationFor(engine: SuperDoc) {
   return documentId ? engine.getPresentationEditorForDocument(documentId) : null;
 }
 
+export function documentHasFocus(engine: SuperDoc): boolean {
+  return presentationFor(engine)?.getActiveEditor().view?.hasFocus() ?? false;
+}
+
 export function insertSectionBreak(engine: SuperDoc): void {
   const presentation = presentationFor(engine);
   const story = presentation?.getActiveStoryLocator();
@@ -123,22 +127,29 @@ export function insertRunningPageField(engine: SuperDoc, field: 'page-number' | 
   presentation.focus();
 }
 
-export function insertMergeField(engine: SuperDoc, insertion: MergeInsertion): () => void {
+export function prepareMergeField(engine: SuperDoc, insertion: MergeInsertion): () => void {
   const presentation = presentationFor(engine);
   const editor = presentation?.getActiveEditor();
   if (!presentation || !editor || !editor.state.selection.empty) {
     throw new Error('Place the cursor where you want to insert the merge field.');
   }
-  const marks = editor.state.storedMarks ?? editor.state.selection.$from.marks();
+  const { doc, selection, storedMarks } = editor.state;
+  const marks = storedMarks ?? selection.$from.marks();
   // The pinned editor serializes this inline node as a complex Word field.
-  if (!editor.commands.insertContent({
+  const field = {
     type: 'sequenceField',
     attrs: {
       ...mergeFieldAttributes(insertion),
       marksAsAttrs: marks.map((mark) => mark.toJSON()),
     },
-  })) throw new Error('The merge field could not be inserted at this position.');
-  return () => presentation.focus();
+  };
+  return () => {
+    const target = editor.state.doc === doc ? selection : editor.state.selection;
+    presentation.focus();
+    if (!target.empty || !editor.commands.insertContentAt(target.from, field)) {
+      throw new Error('The merge field could not be inserted at this position.');
+    }
+  };
 }
 
 export type { DocumentMode };

@@ -78,7 +78,7 @@ export const mailMergeMarkup = `
   </dialog>`;
 
 type MergeActions = {
-  insert: (insertion: MergeInsertion) => () => void;
+  prepareInsert: (insertion: MergeInsertion) => () => void;
   save: (recipients: Recipients, selectedRow?: number) => Promise<boolean>;
 };
 
@@ -364,10 +364,18 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   search.addEventListener('input', applyRecipientOptions);
   recipient.addEventListener('input', updatePreview);
   function insertField(insertion: MergeInsertion): void {
+    if (!actions) return;
     try {
-      const focusEditor = actions?.insert(insertion);
-      // Wait until the browser has finished restoring focus to the modal opener.
-      if (focusEditor) dialog.addEventListener('close', focusEditor, { once: true });
+      const insert = actions.prepareInsert(insertion);
+      // Commit the edit after the dialog releases the editor's input surface.
+      dialog.addEventListener('close', () => {
+        try {
+          insert();
+        } catch (error) {
+          dialog.showModal();
+          showStatus(error instanceof Error ? error.message : String(error), true);
+        }
+      }, { once: true });
       dialog.close();
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), true);

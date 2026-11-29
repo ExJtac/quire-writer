@@ -9,7 +9,8 @@ import {
   styledDocument, wordFormats, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
-import { insertMergeField, insertRunningPageField, insertSectionBreak, loadEditor, type DocumentMode, type EditorView } from './editor';
+import { documentHasFocus, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
+  type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
 import { mergeDocuments } from './mail-merge';
@@ -939,9 +940,9 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       if (current && engine) {
         const session = current;
         mailMerge.open({
-          insert: (insertion) => {
+          prepareInsert: (insertion) => {
             if (modeInput.value !== 'editing') throw new Error('Switch to Editing to insert a merge field.');
-            return insertMergeField(engine, insertion);
+            return prepareMergeField(engine, insertion);
           },
           save: async (recipients, selectedRow) => {
             const template = await engine.export({ commentsType: 'external', triggerDownload: false });
@@ -999,7 +1000,7 @@ app.querySelector('.quick-menu')!.addEventListener('mousedown', (event) => {
   // The Document menu acts on the current editor selection. Keep it focused
   // for pointer actions while leaving keyboard navigation to the native menu.
   const mouse = event as MouseEvent;
-  if (mouse.button === 0 && editorHost.contains(document.activeElement)) mouse.preventDefault();
+  if (mouse.button === 0 && current && documentHasFocus(current.view.engine)) mouse.preventDefault();
 });
 app.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action], button[data-draft]');
