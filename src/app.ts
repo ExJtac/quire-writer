@@ -15,6 +15,7 @@ import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
 import { mergeDocuments } from './mail-merge';
 import { bindMailMerge, mailMergeMarkup } from './mail-merge-controls';
+import { mailingLabels } from './mailing-labels';
 import { openMacroDocument, saveMacroDocument } from './macro-word';
 import {
   listPersonalTemplates, listVersions, readDraft, readDrafts, readPersonalTemplate, readVersion, removePersonalTemplate,
@@ -953,6 +954,10 @@ function onAction(action: string, button?: HTMLButtonElement): void {
             const template = await engine.export({ commentsType: 'external', triggerDownload: false });
             const merged = await mergeDocuments(await withAttachments(session, template), nameInput.value, recipients, selectedRow, mapping);
             return saveFile(merged.name, merged.file, merged.kind);
+          },
+          saveLabels: async (layout, contents, recipients, mapping, output) => {
+            const labels = await mailingLabels(layout, contents, recipients, mapping, output);
+            return saveFile(labels.name, labels.file, labels.kind);
           },
         });
       }

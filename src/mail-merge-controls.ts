@@ -4,6 +4,8 @@ import { previewCorrespondence, type CorrespondenceInsertion } from './merge-cor
 import { wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
+import { bindMailLabels, mailLabelsMarkup } from './label-controls';
+import type { LabelContents, LabelLayout, LabelOutput } from './mailing-labels';
 
 export const mailMergeMarkup = `
   <dialog id="mail-merge-dialog" class="app-dialog mail-merge-dialog" aria-labelledby="mail-merge-title">
@@ -89,6 +91,7 @@ export const mailMergeMarkup = `
           <label>Sort by <select id="merge-sort-column"></select></label>
           <label>Sort direction <select id="merge-order"><option value="ascending">Ascending</option><option value="descending">Descending</option></select></label>
         </details>
+        ${mailLabelsMarkup}
         <label>Preview recipient <input type="number" id="merge-recipient" min="1" step="1" value="1"></label>
         <dl id="merge-preview"></dl>
         <div class="dialog-actions">
@@ -104,6 +107,8 @@ export const mailMergeMarkup = `
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
   save: (recipients: Recipients, selectedRow: number | undefined, mapping: MergeMapping) => Promise<boolean>;
+  saveLabels: (layout: LabelLayout, contents: LabelContents, recipients: Recipients, mapping: MergeMapping,
+    output: LabelOutput) => Promise<boolean>;
 };
 
 export function bindMailMerge(dialog: HTMLDialogElement) {
@@ -179,6 +184,17 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   let generation = 0;
   let busy = false;
   let columnMatches: MergeMapping = {};
+  const labels = bindMailLabels(dialog.querySelector<HTMLDetailsElement>('#merge-labels')!, (layout, contents, output) => {
+    if (!visible || !actions) return;
+    const data = visible;
+    const mapping = { ...columnMatches };
+    const save = actions.saveLabels;
+    void doWork(async () => {
+      showStatus('Preparing mailing labels…');
+      const saved = await save(layout, contents, data, mapping, output);
+      showStatus(saved ? (output === 'sheet' ? 'Mailing labels exported.' : 'Mailing label template exported.') : '');
+    });
+  });
 
   function condition(): MergeCondition {
     return { comparison: comparison.value as MergeComparison, compareTo: compareTo.value, yes: yes.value, no: no.value };
@@ -245,6 +261,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     single.disabled = busy || !row;
     updateCondition(row);
     updateCorrespondence();
+    labels.update(data, recipient.valueAsNumber - 1, columnMatches);
     preview.replaceChildren();
     if (!data || !row) return;
     data.columns.forEach((name, index) => {
@@ -319,6 +336,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     }
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
     single.disabled = locked || !visible?.rows[recipient.valueAsNumber - 1];
+    labels.lock(locked);
   }
 
   async function doWork(action: () => Promise<void>) {
@@ -486,6 +504,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     if (!matchColumn.value) delete columnMatches[fieldName];
     else columnMatches[fieldName] = matchColumn.value === 'none' ? '' : recipients?.columns[Number(matchColumn.value)];
     updateCorrespondence();
+    labels.update(visible, recipient.valueAsNumber - 1, columnMatches);
   });
   insertMapped.addEventListener('click', () => insertField({ kind: 'mappedField', field: matchField.value as WordMergeField, options: fieldOptions() }));
   for (const control of [addressCountry, greetingName, greetingBefore, greetingAfter, greetingAlternate]) {
@@ -518,6 +537,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       greetingBefore.value = 'Dear ';
       greetingAfter.value = ',';
       greetingAlternate.value = 'Hello,';
+      labels.reset();
       enable(false);
       render();
     },

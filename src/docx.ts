@@ -124,7 +124,7 @@ export type DocumentBlock = readonly [ParagraphStyle, string] | { rows: readonly
 export type DocumentPalette = { title: string; accent: string; tint: string; headingFont?: 'Georgia' | 'Calibri'; titleSize?: number };
 const defaultPalette = { title: '242039', accent: '655695', tint: 'F0ECF9' };
 
-function escapeXml(text: string): string {
+export function escapeXml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;',
   })[char]!);
@@ -153,7 +153,7 @@ function documentBlock(block: DocumentBlock, palette: DocumentPalette): string {
     `</w:tblPr><w:tblGrid>${grid}</w:tblGrid>${rows}</w:tbl>`;
 }
 
-export async function styledDocument(blocks: readonly DocumentBlock[], palette: DocumentPalette = defaultPalette): Promise<Blob> {
+export async function wordDocumentFromBody(body: string, palette: DocumentPalette = defaultPalette): Promise<Blob> {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', `${xml}<Types xmlns="${contentNamespace}">
     <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -167,10 +167,7 @@ export async function styledDocument(blocks: readonly DocumentBlock[], palette: 
   zip.file('word/_rels/document.xml.rels', `${xml}<Relationships xmlns="${relationshipNamespace}">
     <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
   </Relationships>`);
-  zip.file('word/document.xml', `${xml}<w:document xmlns:w="${wordNamespace}"><w:body>
-    ${blocks.map((block) => documentBlock(block, palette)).join('')}
-    <w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1210" w:right="1180" w:bottom="1280" w:left="1180" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>
-  </w:body></w:document>`);
+  zip.file(documentPath, `${xml}<w:document xmlns:w="${wordNamespace}"><w:body>${body}</w:body></w:document>`);
   const headingFont = palette.headingFont ? `<w:rFonts w:ascii="${palette.headingFont}" w:hAnsi="${palette.headingFont}"/>` : '';
   const starter = palette === defaultPalette;
   zip.file('word/styles.xml', `${xml}<w:styles xmlns:w="${wordNamespace}">
@@ -191,7 +188,14 @@ export async function styledDocument(blocks: readonly DocumentBlock[], palette: 
       <w:pPr><w:spacing w:before="130" w:after="130"/></w:pPr>
       <w:rPr><w:i/><w:sz w:val="22"/><w:color w:val="${palette.title}"/></w:rPr></w:style>`}
   </w:styles>`);
-  return zip.generateAsync({ type: 'blob', mimeType: DOCX, compression: 'DEFLATE' });
+  return writeWordPackage(zip, 'docx');
+}
+
+export function styledDocument(blocks: readonly DocumentBlock[], palette: DocumentPalette = defaultPalette): Promise<Blob> {
+  const body = blocks.map((block) => documentBlock(block, palette)).join('');
+  const section = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>' +
+    '<w:pgMar w:top="1210" w:right="1180" w:bottom="1280" w:left="1180" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>';
+  return wordDocumentFromBody(body + section, palette);
 }
 
 export function starterDocument(welcome: boolean): Promise<Blob> {

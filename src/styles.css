@@ -227,6 +227,14 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 #merge-preview dd { margin: 0; white-space: pre-wrap; }
 #merge-result, #merge-address-result, #merge-greeting-result { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-merge-dialog .dialog-actions { flex-wrap: wrap; }
+.label-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
+.label-measurements { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px; }
+#merge-labels .label-measurements input { width: 100%; }
+.label-preview {
+  display: block; max-height: 9rem; overflow: auto; margin: 8px 0; padding: 10px;
+  border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.label-preview:empty { display: none; }
 .vba-dialog { width: min(780px, 94vw); max-height: 90dvh; }
 .vba-dialog pre {
   max-height: 48dvh; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 7px;

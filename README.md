@@ -55,7 +55,9 @@ Open **Address and greeting** to preview and insert a Word address block or gree
 
 Use **Record rules** to group rows in one document, skip recipients, or print a record number. **Next record** advances within the current document, which is useful for mailing labels in an existing table. **Next record if** starts the next output document when its comparison fails and leaves the remaining merge values empty. **Skip record if** drops that document when its comparison succeeds. Put these rules in the main body. **Record number** follows the filtered and sorted source, and **Merge sequence number** counts recipients used in the current export. Header and footer fields use the first recipient in each document. [Word mail merge rules](https://support.microsoft.com/en-us/word/set-the-rules-for-a-mail-merge)
 
-Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, a label layout builder, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
+Open **Mailing labels** in the merge dialog to choose US Letter or A4 stock, or enter custom sheet measurements in millimetres. Set the first label position to leave used labels blank on the first sheet. Use an address block with the current recipient mapping, or compose custom text and add recipient columns. **Save labels DOCX** puts the filtered and sorted recipients into one printable document. **Save label template** creates a reusable Word template with the fields and record rules for one sheet. The template saves the selected starting position as part of its layout.
+
+Quire targets transitional WordprocessingML. Strict OOXML, password-protected documents, and email delivery remain outside the current coverage. Typeface substitutions can affect pagination. Print / Save as PDF uses the platform's print dialog.
 
 ## Coauthor a document
 

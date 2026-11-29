@@ -629,6 +629,129 @@ test('authors record rules and keeps record numbers distinct from merge sequence
   expect(merged.join('')).not.toMatch(/fldChar|fldSimple|instrText|Bea|Drew/);
 });
 
+test('exports filtered recipients in order on custom label sheets with unused slots', async ({ page }, info) => {
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'labels.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Name,Rank,Include\nEva,5,yes\nIgnore,0,no\nCleo,3,yes\nAri & Team,1,yes\nDara,4,yes\nBea,2,yes'),
+  });
+  await merge.getByText('Filter and sort recipients', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Filter column', exact: true }).selectOption('Include');
+  await merge.getByLabel('Contains', { exact: true }).fill('yes');
+  await merge.getByRole('combobox', { name: 'Sort by', exact: true }).selectOption('Rank');
+  await merge.getByText('Mailing labels', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Label stock', exact: true }).selectOption('custom');
+  await merge.getByLabel('Columns', { exact: true }).fill('2');
+  await merge.getByLabel('Rows', { exact: true }).fill('2');
+  await merge.getByLabel('Vertical gap', { exact: true }).fill('2.54');
+  await merge.getByLabel('First label position').fill('2');
+  await merge.getByLabel('Font size (pt)').fill('10');
+  await merge.getByRole('combobox', { name: 'Label contents', exact: true }).selectOption('custom');
+  const labelText = merge.getByLabel('Label text');
+  await labelText.fill('Hello ');
+  await merge.getByRole('combobox', { name: 'Recipient column', exact: true }).selectOption('Name');
+  await merge.getByRole('button', { name: 'Add field to label', exact: true }).click();
+  await expect(labelText).toHaveValue('Hello {{Name}}');
+  await labelText.fill('Hello {{Name}}\nTicket {{Rank}}');
+  await expect(merge.locator('#label-preview')).toHaveText('Hello Ari & Team\nTicket 1');
+  await expect(merge.locator('#label-summary')).toHaveText('5 labels on 2 sheets.');
+  const save = merge.getByRole('button', { name: 'Save labels DOCX', exact: true });
+  await merge.getByLabel('Paper width', { exact: true }).fill('100');
+  await expect(merge.locator('#label-summary')).toContainText('extends beyond the sheet');
+  await expect(save).toBeDisabled();
+  await merge.getByLabel('Paper width', { exact: true }).fill('215.9');
+
+  const download = page.waitForEvent('download');
+  await save.click();
+  const output = info.outputPath('mailing-labels.docx');
+  await (await download).saveAs(output);
+  const bytes = await readFile(output);
+  const packageZip = await JSZip.loadAsync(bytes);
+  const xml = (await packageZip.file('word/document.xml')!.async('string')).replace(/ xmlns:w="[^"]*"/g, '');
+  const tables = Array.from(xml.matchAll(/<w:tbl>([^]*?)<\/w:tbl>/g), ([, body]) => body);
+  expect(tables).toHaveLength(2);
+  for (const table of tables) {
+    expect(table).toMatch(/<w:tblLayout w:type="fixed"/);
+    expect(table).toMatch(/<w:trHeight w:val="144" w:hRule="exact"/);
+    expect(table).toMatch(/<w:gridCol w:w="3780"\/><w:gridCol w:w="180"\/><w:gridCol w:w="3780"\/>/);
+  }
+  expect(tables[0]).toMatch(/<w:tcW w:w="3780" w:type="dxa"\/><\/w:tcPr><w:p><w:pPr><w:spacing[^>]*\/><\/w:pPr><\/w:p><\/w:tc>[^]*Ari &amp; Team[^]*Bea[^]*Cleo/);
+  expect(tables[1]).toMatch(/Dara[^]*Eva/);
+  expect(xml).not.toMatch(/Ignore|<w:fldSimple|<w:instrText/);
+  expect(xml).toMatch(/<w:sz w:val="20"[^]*Ticket /);
+  expect(xml.match(/<w:pageBreakBefore\b/g)).toHaveLength(1);
+  await expect(page.getByLabel('Document name', { exact: true })).toHaveValue('Welcome to Quire');
+  await openFile(page, 'Mailing labels.docx', bytes);
+  await expect(editable(page)).toHaveCount(2);
+  await expect(editable(page).first()).toContainText('Cleo');
+  await expect(editable(page).last()).toContainText('Eva');
+});
+
+test('reopens a full 30-label sheet and its continuation without an extra page', async ({ page }, info) => {
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  const records = Array.from({ length: 31 }, (_, index) => 'Label ' + String(index + 1).padStart(2, '0'));
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+    name: 'stock.csv', mimeType: 'text/csv', buffer: Buffer.from(['Name', ...records].join('\n')),
+  });
+  await merge.getByText('Mailing labels', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Label contents', exact: true }).selectOption('custom');
+  await merge.getByLabel('Label text').fill('{{Name}}');
+  await expect(merge.locator('#label-summary')).toHaveText('31 labels on 2 sheets.');
+  const downloading = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save labels DOCX', exact: true }).click();
+  const output = info.outputPath('letter-stock.docx');
+  await (await downloading).saveAs(output);
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Letter stock.docx', await readFile(output));
+  await expect(editable(page)).toHaveCount(2);
+  await expect(editable(page).first()).toContainText('Label 30');
+  await expect(editable(page).last()).toContainText('Label 31');
+});
+
+test('exports a reusable Word address-label template with one Next rule per following label', async ({ page }, info) => {
+  await openWorkspace(page);
+  const merge = await openMailMerge(page);
+  const source = {
+    name: 'address-labels.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('First name,Last name,Address line 1,City,ZIP,Country\nNia,Lee,11 Cedar Lane,Bristol,BS1 1AA,United Kingdom'),
+  };
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(source);
+  await merge.getByText('Mailing labels', { exact: true }).click();
+  await merge.getByRole('combobox', { name: 'Label stock', exact: true }).selectOption('a4');
+  await expect(merge.locator('#label-preview')).toContainText('11 Cedar Lane');
+  await merge.getByLabel('Include country or region', { exact: true }).uncheck();
+  await expect(merge.locator('#label-preview')).not.toContainText('United Kingdom');
+  const download = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save label template', exact: true }).click();
+  const output = info.outputPath('mailing-labels.dotx');
+  await (await download).saveAs(output);
+  const bytes = await readFile(output);
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file('word/document.xml')!.async('string');
+  expect(await zip.file('[Content_Types].xml')!.async('string')).toContain(dotxMain);
+  expect(xml.match(/w:instr="ADDRESSBLOCK/g)).toHaveLength(24);
+  expect(xml.match(/w:instr="NEXT"/g)).toHaveLength(23);
+  expect(xml).toMatch(/<w:pgSz w:w="11906" w:h="16838"/);
+  expect(xml).not.toMatch(/Cedar Lane|United Kingdom/);
+
+  await merge.getByRole('button', { name: 'Done', exact: true }).click();
+  await openFile(page, 'Mailing labels.dotx', bytes);
+  await expect(page.getByLabel('Document name', { exact: true })).toHaveValue('Mailing labels');
+  await expect(editable(page).first()).toContainText('Address block');
+  await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(source);
+  const merged = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save recipient DOCX', exact: true }).click();
+  const saved = info.outputPath('reused-labels.docx');
+  await (await merged).saveAs(saved);
+  const personalized = await JSZip.loadAsync(await readFile(saved));
+  const body = await personalized.file('word/document.xml')!.async('string');
+  expect(body).toMatch(/Nia Lee[^]*11 Cedar Lane[^]*Bristol[^]*BS1 1AA/);
+  expect(body).not.toContain('United Kingdom');
+});
+
 test('groups recipients in an imported Word label table using Next and Next If', async ({ page }, info) => {
   await openWorkspace(page);
   await blankDocument(page, 'Label source');

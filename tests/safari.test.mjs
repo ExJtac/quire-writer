@@ -51,7 +51,7 @@ async function availablePort() {
 }
 
 const scenario = controlsOnly ? 'desktop Safari plays standalone HTTP media' :
-  'desktop Safari opens a template, plays an attachment, and exports a Word merge';
+  'desktop Safari opens a template, plays an attachment, and exports merged documents and labels';
 test(scenario, { timeout: 120_000 }, async (t) => {
   const mediaEvents = [];
   const controls = new Map();
@@ -244,18 +244,29 @@ test(scenario, { timeout: 120_000 }, async (t) => {
       );
     }, { capture: true });
   });
+  async function wordDownload(expectedName) {
+    await expect.poll(() => execute(() => window.savedWordCopy?.name)).toBe(expectedName);
+    await expect.poll(() => execute(() => Boolean(window.savedWordCopy?.bytes || window.savedWordCopy?.error))).toBe(true);
+    const { bytes, error } = await execute(() => window.savedWordCopy);
+    assert(Array.isArray(bytes), `Could not read the Word export: ${error}`);
+    return JSZip.loadAsync(Uint8Array.from(bytes));
+  }
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
   await click('#merge-one');
-  await expect.poll(() => execute(() => window.savedWordCopy?.name)).toBe('Project brief - 1.docx');
-  await expect.poll(() => execute(() => Boolean(window.savedWordCopy?.bytes || window.savedWordCopy?.error))).toBe(true);
-  const { bytes, error } = await execute(() => window.savedWordCopy);
-  assert(Array.isArray(bytes), `Could not read the Word export: ${error}`);
-  const document = await JSZip.loadAsync(Uint8Array.from(bytes));
+  const document = await wordDownload('Project brief - 1.docx');
   const xml = await document.file('word/document.xml').async('string');
   assert.match(xml, /Milestones/);
   assert.match(xml, />Ada<\/w:t>/);
   assert.doesNotMatch(xml, /MERGEFIELD/);
   const [attachment] = document.file(/^customXml\/quire-media\/[^/]+\.bin$/);
   assert.deepEqual(await attachment.async('nodebuffer'), video);
+
+  await click('#merge-labels > summary');
+  await expect.poll(() => read('#label-preview', 'value')).toContain('Ada');
+  await click('#label-sheets');
+  const labels = await wordDownload('Mailing labels.docx');
+  const labelXml = await labels.file('word/document.xml').async('string');
+  assert.match(labelXml, /<w:tblLayout w:type="fixed"\/>/);
+  assert.match(labelXml, /Ada[\s\S]*London/);
 });
