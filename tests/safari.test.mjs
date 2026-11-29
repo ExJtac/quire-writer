@@ -21,12 +21,39 @@ async function availablePort() {
 
 test('desktop Safari opens a template, plays an attachment, and exports a Word merge', { timeout: 120_000 }, async (t) => {
   const mediaEvents = [];
+  const controls = new Map();
+  for (const [name, fixture, type] of [
+    ['recording.webm', 'test-video.webm.base64', 'video/webm'],
+    ['finalized.webm', 'test-video-finalized.webm.base64', 'video/webm'],
+    ['baseline.mp4', 'test-video-h264.mp4.base64', 'video/mp4'],
+  ]) {
+    controls.set('/' + name, {
+      type, bytes: Buffer.from(await readFile(new URL('./fixtures/' + fixture, import.meta.url), 'utf8'), 'base64'),
+    });
+  }
   const app = await preview({
     preview: { host, port: 0 },
     build: { outDir: process.env.QUIRE_SAFARI_DIST ?? 'dist' },
     plugins: [{
       name: 'record-safari-media-events',
       configurePreviewServer(server) {
+        server.middlewares.use('/_safari_media_control', (request, response) => {
+          if (request.url === '/') {
+            response.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>Safari video control</title><body></body>');
+            return;
+          }
+          const media = controls.get(request.url);
+          if (!media) return response.writeHead(404).end();
+          const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '');
+          const start = range ? Number(range[1]) : 0;
+          const last = media.bytes.length - 1;
+          const end = range?.[2] ? Math.min(last, Number(range[2])) : last;
+          if (start > end) return response.writeHead(416, { 'Content-Range': `bytes */${media.bytes.length}` }).end();
+          response.writeHead(range ? 206 : 200, {
+            'Content-Type': media.type, 'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes',
+            ...(range && { 'Content-Range': `bytes ${start}-${end}/${media.bytes.length}` }),
+          }).end(request.method === 'HEAD' ? undefined : media.bytes.subarray(start, end + 1));
+        });
         server.middlewares.use('/_safari_media_events', (request, response) => {
           let body = '';
           request.on('data', (data) => { if (body.length < 1000) body += String(data).slice(0, 1000); });
@@ -92,6 +119,28 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     }, selector, name, type, base64);
   }
 
+  await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
+  await execute((paths) => {
+    void (async () => {
+      for (const path of paths) {
+        const video = document.createElement('video');
+        video.muted = true;
+        video.playsInline = true;
+        video.src = `/_safari_media_control${path}`;
+        document.body.append(video);
+        let rejection;
+        video.play().catch((error) => { rejection = String(error); });
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const evidence = { control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection };
+        navigator.sendBeacon('/_safari_media_events', JSON.stringify(evidence));
+        video.pause();
+        video.remove();
+      }
+    })();
+  }, [...controls.keys()]);
+  await expect.poll(() => mediaEvents.filter(({ control }) => control).length, { timeout: 20_000 }).toBe(controls.size);
+  t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(mediaEvents.filter(({ control }) => control))}`);
+
   await command('POST', `${session}/url`, { url: origin });
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
   await click('#file-menu summary');
@@ -123,7 +172,7 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
       }, true);
     }
   });
-  const video = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
+  const video = controls.get('/recording.webm').bytes;
   try {
     await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
     await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
