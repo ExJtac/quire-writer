@@ -122,7 +122,8 @@ jobs:
       - name: Verify browsers
         id: browser-tests
         continue-on-error: true
-        run: npm test -- ${{ matrix.projects }}
+        # A single worker leaves room for the coauthoring test's three browser profiles on macOS.
+        run: npm test -- ${{ matrix.projects }} ${{ runner.os == 'macOS' && '--workers=1' || '' }}
       - name: Verify Word packages with REA
         id: word-packages
         if: runner.os == 'Linux' && steps.browser-tests.outcome == 'success'
