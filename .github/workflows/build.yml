@@ -13,6 +13,13 @@ on:
         description: Run just the desktop Safari smoke test
         type: boolean
         default: false
+      safari_runner:
+        description: macOS runner for the desktop Safari test
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+        default: macos-15
 
 permissions:
   contents: read
@@ -41,7 +48,7 @@ jobs:
   safari:
     if: ${{ !inputs.webkit_mail_merge }}
     name: Desktop Safari
-    runs-on: macos-15
+    runs-on: ${{ inputs.safari_runner || 'macos-15' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -120,8 +120,9 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   }
 
   await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
-  await execute((paths) => {
-    void (async () => {
+  const probeControls = async (paths, done) => {
+    try {
+      const results = [];
       for (const path of paths) {
         const video = document.createElement('video');
         video.muted = true;
@@ -131,15 +132,18 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
         let rejection;
         video.play().catch((error) => { rejection = String(error); });
         await new Promise((resolve) => setTimeout(resolve, 2500));
-        const evidence = { control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection };
-        navigator.sendBeacon('/_safari_media_events', JSON.stringify(evidence));
+        results.push({ control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection });
         video.pause();
         video.remove();
       }
-    })();
-  }, [...controls.keys()]);
-  await expect.poll(() => mediaEvents.filter(({ control }) => control).length, { timeout: 20_000 }).toBe(controls.size);
-  t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(mediaEvents.filter(({ control }) => control))}`);
+      done(results);
+    } catch (error) {
+      done({ error: String(error) });
+    }
+  };
+  const probe = await command('POST', `${session}/execute/async`, { script: `(${probeControls})(...arguments);`, args: [[...controls.keys()]] });
+  assert(Array.isArray(probe) && probe.length === controls.size, `Safari media control failed: ${JSON.stringify(probe)}`);
+  t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(probe)}`);
 
   await command('POST', `${session}/url`, { url: origin });
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
