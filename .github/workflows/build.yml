@@ -17,10 +17,10 @@ on:
         description: macOS runner for the desktop Safari test
         type: choice
         options:
+          - macos-26
           - macos-15
           - macos-15-intel
-          - macos-26
-        default: macos-15
+        default: macos-26
       safari_media_controls:
         description: Compare native Safari playback against standalone HTTP video files
         type: boolean
@@ -53,7 +53,7 @@ jobs:
   safari:
     if: ${{ !inputs.webkit_mail_merge }}
     name: ${{ inputs.safari_media_controls && 'Desktop Safari media controls' || 'Desktop Safari' }}
-    runs-on: ${{ inputs.safari_runner || 'macos-15' }}
+    runs-on: ${{ inputs.safari_runner || 'macos-26' }}
     timeout-minutes: 10
     env:
       QUIRE_SAFARI_MEDIA_CONTROLS: ${{ inputs.safari_media_controls && '1' || '' }}
