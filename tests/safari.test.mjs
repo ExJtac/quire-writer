@@ -85,9 +85,35 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   await click('[data-action="attachments"]');
   const video = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
   await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
-  await expect.poll(() => read('video', 'videoWidth')).toBe(48);
-  await execute(() => { const player = document.querySelector('video'); player.muted = true; void player.play(); });
-  await expect.poll(() => read('video', 'currentTime')).toBeGreaterThan(0.05);
+  await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
+  await expect.poll(() => execute(() => Boolean(document.querySelector('#attachment-preview video')))).toBe(true);
+  await execute(() => {
+    const player = document.querySelector('#attachment-preview video');
+    // A WebDriver click gives play() the same user activation as the native controls.
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.id = 'safari-test-play';
+    play.textContent = 'Play preview';
+    play.addEventListener('click', () => {
+      player.muted = true;
+      player.play().catch((error) => { window.previewPlayError = String(error); });
+    }, { once: true });
+    player.before(play);
+  });
+  await click('#safari-test-play');
+  try {
+    await expect.poll(() => read('video', 'currentTime'), { timeout: 12_000 }).toBeGreaterThan(0.05);
+    assert.equal(await read('video', 'videoWidth'), 48);
+  } catch (error) {
+    const media = await execute(() => {
+      const player = document.querySelector('#attachment-preview video');
+      return { readyState: player.readyState, networkState: player.networkState, width: player.videoWidth,
+        supported: player.canPlayType('video/webm; codecs="vp8"'), code: player.error?.code, message: player.error?.message,
+        playError: window.previewPlayError, status: document.querySelector('#attachment-preview-status').textContent };
+    });
+    t.diagnostic(`Safari media diagnostics ${JSON.stringify(media)}`);
+    throw error;
+  }
   await click('#attachment-done');
 
   await click(`${page} .superdoc-fragment`);
