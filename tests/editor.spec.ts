@@ -416,6 +416,7 @@ test('authors record rules and keeps record numbers distinct from merge sequence
     buffer: Buffer.from('Name,Rank,Region,Include\nCam,3,South,yes\nBea,2,South,no\nAri,1,South,yes\nDrew,0,North,yes'),
   };
   const merge = await openMailMerge(page);
+  const typingSurface = page.locator('.ProseMirror[contenteditable="true"]:focus');
   await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(recipients);
   await merge.getByText('Record rules', { exact: true }).click();
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('SKIPIF');
@@ -423,17 +424,20 @@ test('authors record rules and keeps record numbers distinct from merge sequence
   await merge.getByLabel('Rule value').fill('no');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await page.keyboard.insertText('Record ');
+  await expect(typingSurface).toHaveCount(1);
+  await page.keyboard.type('Record ');
   await openMailMerge(page);
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGEREC');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await page.keyboard.insertText(' / sequence ');
+  await expect(typingSurface).toHaveCount(1);
+  await page.keyboard.type(' / sequence ');
   await openMailMerge(page);
   await merge.getByRole('combobox', { name: 'Rule', exact: true }).selectOption('MERGESEQ');
   await merge.getByRole('button', { name: 'Insert rule' }).click();
   await expect(merge).toBeHidden();
-  await page.keyboard.insertText(' / recipient ');
+  await expect(typingSurface).toHaveCount(1);
+  await page.keyboard.type(' / recipient ');
   await openMailMerge(page);
   await merge.getByRole('button', { name: 'Insert field', exact: true }).click();
   await expect(merge).toBeHidden();

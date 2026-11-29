@@ -366,8 +366,9 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   function insertField(insertion: MergeInsertion): void {
     try {
       const focusEditor = actions?.insert(insertion);
+      // Wait until the browser has finished restoring focus to the modal opener.
+      if (focusEditor) dialog.addEventListener('close', focusEditor, { once: true });
       dialog.close();
-      focusEditor?.();
     } catch (error) {
       showStatus(error instanceof Error ? error.message : String(error), true);
     }
