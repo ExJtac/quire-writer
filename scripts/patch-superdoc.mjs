@@ -27,7 +27,8 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   const sequenceAndMerge = '\t\tcase "MERGEFIELD":\n' + sequence;
   const token = '\trun$1.token = "seq";';
   const legacyMergeToken = '\tif (extractFieldKeyword(attrs.instruction) !== "MERGEFIELD") run$1.token = "seq";';
-  const mergeAwareToken = '\tif (!["IF", "MERGEFIELD"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
+  const conditionalMergeToken = '\tif (!["IF", "MERGEFIELD"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
+  const mergeAwareToken = '\tif (!["IF", "MERGEFIELD", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF", "SKIPIF"].includes(extractFieldKeyword(attrs.instruction))) run$1.token = "seq";';
   const fieldPainter = 'function sequenceFieldNodeToRun(params) {';
   if (!patched.includes(sequenceAndMerge)) {
     assert.equal(patched.split(sequence).length, 2, `Field importer changed in ${name}.`);
@@ -38,8 +39,8 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
   assert(patchedStart >= 0 && patchedEnd > patchedStart, `Sequence field painter changed in ${name}.`);
   const actualPainter = patched.slice(patchedStart, patchedEnd);
   if (!actualPainter.includes(mergeAwareToken)) {
-    const previous = actualPainter.includes(legacyMergeToken) ? legacyMergeToken : token;
-    assert.equal(actualPainter.split(previous).length, 2, `Sequence field painter token changed in ${name}.`);
+    const previous = [conditionalMergeToken, legacyMergeToken, token].find((value) => actualPainter.includes(value));
+    assert(previous && actualPainter.split(previous).length === 2, `Sequence field painter token changed in ${name}.`);
     patched = patched.slice(0, patchedStart) + actualPainter.replace(previous, mergeAwareToken) + patched.slice(patchedEnd);
   }
 
