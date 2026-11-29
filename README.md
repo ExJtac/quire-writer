@@ -73,7 +73,7 @@ npm run desktop:install
 npm run test:desktop
 ```
 
-The continuous build is configured to run browser and desktop checks on x64 and ARM64 Linux, Intel and Apple Silicon macOS, and x64 Windows. Each job bundles the target installer and corresponding project source. Browser checks cover Chrome, Chromium, Firefox, WebKit, and Microsoft Edge. Set `QUIRE_CHROME=1` to include an installed Google Chrome in local checks.
+The continuous build is configured to run browser and desktop checks on x64 and ARM64 Linux, Intel and Apple Silicon macOS, and x64 Windows. Each job bundles the target installer and corresponding project source. Browser checks cover Chrome, Chromium, Firefox, WebKit, and Microsoft Edge. On Apple Silicon macOS, the build also runs a desktop Safari smoke test for templates, video playback, and personalized Word exports. Run `npm run test:safari` after building on a Mac that has [Safari WebDriver enabled](https://developer.apple.com/documentation/safari-developer-tools/macos-enabling-webdriver). Set `QUIRE_CHROME=1` to include an installed Google Chrome in the Playwright checks.
 
 Set `QUIRE_TEST_LEGACY=1` when running the desktop suite to include the real LibreOffice .doc round trip.
 

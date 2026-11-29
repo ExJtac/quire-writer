@@ -18,6 +18,7 @@
     "collaboration": "node scripts/serve-collaboration.mjs",
     "test": "playwright test",
     "test:desktop": "node --test tests/desktop.test.mjs",
+    "test:safari": "node --test tests/safari.test.mjs",
     "test:rea": "node scripts/verify-docx.mjs",
     "desktop": "npm run build && electron .",
     "package": "npm run build && electron-builder --publish never",

@@ -79,6 +79,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - name: Verify desktop Safari
+        if: matrix.os == 'macos-15'
+        run: |
+          sudo /usr/bin/safaridriver --enable
+          npm run test:safari
       - if: runner.os == 'Linux'
         run: npx playwright install --with-deps ${{ matrix.browsers }}
       - if: runner.os != 'Linux'
