@@ -1,5 +1,7 @@
 import { mergePictures, previewCondition, readCsvRecipients, recordRules, type MergeInsertion, type MergePicture } from './mail-merge';
 import { mergeComparisons, type MergeComparison, type MergeCondition } from './merge-condition';
+import { correspondenceColumns, previewCorrespondence, type CorrespondenceColumn,
+  type CorrespondenceInsertion, type CorrespondenceMapping } from './merge-correspondence';
 import { recipientText, type Recipients, type RecipientValue } from './recipient-data';
 import { RecipientWorkbook, workbookTypes, type WorkbookRange } from './recipient-workbook';
 
@@ -58,6 +60,27 @@ export const mailMergeMarkup = `
           <p id="merge-rule-hint" class="dialog-hint"></p>
           <div class="merge-control"><button type="button" id="merge-insert-rule">Insert rule</button></div>
         </details>
+        <details class="merge-options-group" id="merge-correspondence">
+          <summary>Address and greeting</summary>
+          <details>
+            <summary>Match recipient columns</summary>
+            <label>Recipient field <select id="merge-match-field"></select></label>
+            <label>Recipient column <select id="merge-match-column"></select></label>
+          </details>
+          <label><input type="checkbox" id="merge-address-country" checked> Include country or region in the address</label>
+          <p class="dialog-hint" id="merge-address-result"></p>
+          <div class="merge-control"><button type="button" id="merge-insert-address">Insert address block</button></div>
+          <label>Greeting name <select id="merge-greeting-name">
+            <option value="first">First name</option>
+            <option value="formal">Title and last name</option>
+            <option value="full">First name, last name, and suffix</option>
+          </select></label>
+          <label>Before the name <input id="merge-greeting-before" type="text" maxlength="120" value="Dear "></label>
+          <label>After the name <input id="merge-greeting-after" type="text" maxlength="40" value=","></label>
+          <label>Greeting for a missing name <input id="merge-greeting-alternate" type="text" maxlength="240" value="Hello,"></label>
+          <p class="dialog-hint" id="merge-greeting-result"></p>
+          <div class="merge-control"><button type="button" id="merge-insert-greeting">Insert greeting line</button></div>
+        </details>
         <details class="merge-options-group">
           <summary>Filter and sort recipients</summary>
           <label>Filter column <select id="merge-filter-column"></select></label>
@@ -79,7 +102,7 @@ export const mailMergeMarkup = `
 
 type MergeActions = {
   prepareInsert: (insertion: MergeInsertion) => () => void;
-  save: (recipients: Recipients, selectedRow?: number) => Promise<boolean>;
+  save: (recipients: Recipients, selectedRow: number | undefined, correspondence: CorrespondenceMapping) => Promise<boolean>;
 };
 
 export function bindMailMerge(dialog: HTMLDialogElement) {
@@ -115,6 +138,21 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   const ruleValueLabel = dialog.querySelector<HTMLElement>('#merge-rule-value-label')!;
   const ruleValue = dialog.querySelector<HTMLInputElement>('#merge-rule-value')!;
   const ruleHint = dialog.querySelector<HTMLElement>('#merge-rule-hint')!;
+  const correspondence = dialog.querySelector<HTMLDetailsElement>('#merge-correspondence')!;
+  const matchField = dialog.querySelector<HTMLSelectElement>('#merge-match-field')!;
+  const matchColumn = dialog.querySelector<HTMLSelectElement>('#merge-match-column')!;
+  const addressCountry = dialog.querySelector<HTMLInputElement>('#merge-address-country')!;
+  const addressResult = dialog.querySelector<HTMLElement>('#merge-address-result')!;
+  const insertAddress = dialog.querySelector<HTMLButtonElement>('#merge-insert-address')!;
+  const greetingName = dialog.querySelector<HTMLSelectElement>('#merge-greeting-name')!;
+  const greetingBefore = dialog.querySelector<HTMLInputElement>('#merge-greeting-before')!;
+  const greetingAfter = dialog.querySelector<HTMLInputElement>('#merge-greeting-after')!;
+  const greetingAlternate = dialog.querySelector<HTMLInputElement>('#merge-greeting-alternate')!;
+  const greetingResult = dialog.querySelector<HTMLElement>('#merge-greeting-result')!;
+  const insertGreeting = dialog.querySelector<HTMLButtonElement>('#merge-insert-greeting')!;
+  for (const [fieldName, [wordName, , label]] of Object.entries(correspondenceColumns)) {
+    if (wordName) matchField.add(new Option(label, fieldName));
+  }
   for (const [value, label] of Object.entries(recordRules)) rule.add(new Option(label, value));
   for (const [value, label] of Object.entries(mergeComparisons)) ruleComparison.add(new Option(label, value));
   const filter = dialog.querySelector<HTMLSelectElement>('#merge-filter-column')!;
@@ -139,6 +177,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   let namedSelections: WorkbookRange[] = [];
   let generation = 0;
   let busy = false;
+  let columnMatches: CorrespondenceMapping = {};
 
   function condition(): MergeCondition {
     return { comparison: comparison.value as MergeComparison, compareTo: compareTo.value, yes: yes.value, no: no.value };
@@ -165,11 +204,46 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     conditionResult.value = result || 'No text';
   }
 
+  function address(): CorrespondenceInsertion {
+    return { kind: 'ADDRESSBLOCK', country: addressCountry.checked ? '1' : '0' };
+  }
+
+  function greeting(): CorrespondenceInsertion {
+    const value = greetingName.value;
+    return { kind: 'GREETINGLINE', name: value === 'formal' || value === 'first' ? value : 'full', before: greetingBefore.value,
+      after: greetingAfter.value, alternate: greetingAlternate.value };
+  }
+
+  function updateCorrespondence() {
+    const row = recipient.valueAsNumber - 1;
+    const format = (insertion: CorrespondenceInsertion) => {
+      if (!visible?.rows[row]) return '';
+      try {
+        return previewCorrespondence(insertion, visible, row, columnMatches) || 'No content for this recipient';
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    addressResult.textContent = format(address());
+    greetingResult.textContent = format(greeting());
+  }
+
+  function renderMatchColumn() {
+    const names = recipients?.columns ?? [];
+    const fieldName = matchField.value as CorrespondenceColumn;
+    matchColumn.replaceChildren(new Option('Use template mapping or match by name', ''), new Option('Leave blank', 'none'));
+    names.forEach((name, index) => matchColumn.add(new Option(name, String(index))));
+    const choice = columnMatches[fieldName];
+    const index = choice ? names.indexOf(choice) : -1;
+    matchColumn.value = choice === '' ? 'none' : index < 0 ? '' : String(index);
+  }
+
   function updatePreview() {
     const data = visible;
     const row = data?.rows[recipient.valueAsNumber - 1];
     single.disabled = busy || !row;
     updateCondition(row);
+    updateCorrespondence();
     preview.replaceChildren();
     if (!data || !row) return;
     data.columns.forEach((name, index) => {
@@ -225,6 +299,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     }
     search.value = '';
     order.value = 'ascending';
+    renderMatchColumn();
     updateRule();
     applyRecipientOptions();
   }
@@ -237,7 +312,8 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   function enable(locked: boolean) {
     busy = locked;
     for (const control of [source, sheet, range, namedRange, applyRange, field, before, after, capitalization, picture, comparison, compareTo, yes, no,
-      filter, search, sort, order, insert, insertCondition, rule, ruleField, ruleComparison, ruleValue, insertRule, close]) {
+      filter, search, sort, order, insert, insertCondition, rule, ruleField, ruleComparison, ruleValue, insertRule, close,
+      matchField, matchColumn, addressCountry, insertAddress, greetingName, greetingBefore, greetingAfter, greetingAlternate, insertGreeting]) {
       control.disabled = locked;
     }
     all.disabled = recipient.disabled = locked || !visible?.rows.length;
@@ -261,10 +337,11 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   function exportRecipients(row?: number) {
     if (!visible?.rows.length || !actions) return;
     const data = visible;
+    const matches = { ...columnMatches };
     const save = actions.save;
     void doWork(async () => {
       showStatus('Merging recipients…');
-      if (await save(data, row)) showStatus(row === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
+      if (await save(data, row, matches)) showStatus(row === undefined ? 'Merged documents exported.' : 'Recipient document exported.');
       else showStatus('');
     });
   }
@@ -301,6 +378,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     void doWork(async () => {
       clearWorkbook();
       recipients = undefined;
+      columnMatches = {};
       render();
       if (/\.csv$/i.test(file.name)) {
         try {
@@ -401,6 +479,18 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
         condition: { comparison: ruleComparison.value as MergeComparison, compareTo: ruleValue.value } });
     } else insertField({ kind });
   });
+  matchField.addEventListener('change', renderMatchColumn);
+  matchColumn.addEventListener('change', () => {
+    const fieldName = matchField.value as CorrespondenceColumn;
+    if (!matchColumn.value) delete columnMatches[fieldName];
+    else columnMatches[fieldName] = matchColumn.value === 'none' ? '' : recipients?.columns[Number(matchColumn.value)];
+    updateCorrespondence();
+  });
+  for (const control of [addressCountry, greetingName, greetingBefore, greetingAfter, greetingAlternate]) {
+    control.addEventListener('input', updateCorrespondence);
+  }
+  insertAddress.addEventListener('click', () => insertField(address()));
+  insertGreeting.addEventListener('click', () => insertField(greeting()));
   single.addEventListener('click', () => exportRecipients(recipient.valueAsNumber - 1));
   all.addEventListener('click', () => exportRecipients());
   dialog.addEventListener('cancel', (event) => { if (busy) event.preventDefault(); });
@@ -410,6 +500,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       clearWorkbook();
       recipients = undefined;
       actions = undefined;
+      columnMatches = {};
       source.value = '';
       before.value = after.value = capitalization.value = picture.value = '';
       compareTo.value = yes.value = no.value = '';
@@ -419,6 +510,12 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       ruleComparison.value = '=';
       ruleValue.value = '';
       recordOptions.open = false;
+      correspondence.open = false;
+      addressCountry.checked = true;
+      greetingName.value = 'first';
+      greetingBefore.value = 'Dear ';
+      greetingAfter.value = ',';
+      greetingAlternate.value = 'Hello,';
       enable(false);
       render();
     },

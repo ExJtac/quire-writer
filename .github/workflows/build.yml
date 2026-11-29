@@ -27,7 +27,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps webkit
-      - run: npm test -- tests/editor.spec.ts --project=webkit --workers=1 --grep 'authors record rules|groups recipients'
+      - run: npm test -- tests/editor.spec.ts --project=webkit --workers=1 --grep 'authors record rules|groups recipients|address and greeting fields|Word address blocks'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
         with:

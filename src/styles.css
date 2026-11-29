@@ -214,7 +214,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 .mail-merge-dialog input[type="number"] { width: 9ch; }
 .merge-options-group { margin: 0 0 12px; font-size: 13px; }
 .merge-options-group summary { cursor: pointer; margin-bottom: 8px; }
-.merge-options-group input, .merge-options-group select {
+.merge-options-group input:not([type="checkbox"]), .merge-options-group select {
   display: block; width: 100%; margin-top: 4px; background: var(--surface);
   border: 1px solid var(--line); border-radius: 6px; padding: 6px;
 }
@@ -225,7 +225,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 #merge-preview:empty { display: none; }
 #merge-preview dt { font-weight: 700; }
 #merge-preview dd { margin: 0; white-space: pre-wrap; }
-#merge-result { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#merge-result, #merge-address-result, #merge-greeting-result { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mail-merge-dialog .dialog-actions { flex-wrap: wrap; }
 .vba-dialog { width: min(780px, 94vw); max-height: 90dvh; }
 .vba-dialog pre {
