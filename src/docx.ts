@@ -6,6 +6,7 @@ import {
   contentNamespace, documentPath, manifestPath, overrides, parsePart, readManifest, readRelationships, relationshipNamespace,
   setContentType, targetPath, writeXml,
 } from './package-xml';
+import { normalizeStrictWord, strictOfficeDocument } from './strict-word';
 
 export { DOCX };
 export { contentNamespace, relationshipNamespace } from './package-xml';
@@ -59,21 +60,25 @@ export function archiveName(value: string, extension: `.${WordFormat | LegacyWor
   return (name || 'Untitled document').slice(0, 140) + extension;
 }
 
-export async function validateWordBody(zip: JSZip, manifest: Document, format: WordFormat): Promise<void> {
+export async function validateWordBody(zip: JSZip, manifest: Document, format: WordFormat, allowStrict = false): Promise<boolean> {
   const mainParts = overrides(manifest).filter((part) => part.getAttribute('PartName') === '/' + documentPath);
   if (mainParts.length !== 1 || mainParts[0].getAttribute('ContentType') !== wordFormats[format].mainType) {
     throw new Error(`The package does not contain a supported ${format.toUpperCase()} main document.`);
   }
   const root = await readRelationships(zip, '');
   const links = [...root.getElementsByTagNameNS(relationshipNamespace, 'Relationship')]
-    .filter((part) => part.getAttribute('Type') === officeDocumentRelationship);
+    .filter((part) => part.getAttribute('Type') === officeDocumentRelationship ||
+      (allowStrict && part.getAttribute('Type') === strictOfficeDocument));
   if (links.length !== 1 || targetPath(links[0], '') !== documentPath) {
     throw new Error('The Word package does not point to its main document.');
   }
+  const strict = links[0].getAttribute('Type') === strictOfficeDocument;
+  if (strict) await normalizeStrictWord(zip, manifest, root);
   const body = parsePart(await zip.file(documentPath)?.async('string') ?? '', wordNamespace, 'document');
   if (body.getElementsByTagNameNS(wordNamespace, 'body').length !== 1) {
     throw new Error('The main document contains invalid WordprocessingML.');
   }
+  return strict;
 }
 
 async function assertPlainWordPackage(zip: JSZip, manifest: Document): Promise<void> {
@@ -101,11 +106,11 @@ async function loadPlainWord(file: Blob, format: 'docx' | 'dotx'): Promise<Opene
   // Validate and remove Quire's attachment parts before mounting the editor.
   // They belong to the draft and must not go through SuperDoc autosave.
   const manifest = await readManifest(zip);
-  await validateWordBody(zip, manifest, format);
+  const strict = await validateWordBody(zip, manifest, format, true);
   await assertPlainWordPackage(zip, manifest);
   if (format === 'dotx') setWordFormat(zip, manifest, 'docx');
   const payloads = await takePackageAttachments(zip);
-  const editable = format === 'dotx' || payloads.length
+  const editable = strict || format === 'dotx' || payloads.length
     ? await writeWordPackage(zip, 'docx')
     : file.slice(0, file.size, DOCX);
   return { file: editable, payloads };

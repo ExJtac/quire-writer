@@ -29,6 +29,8 @@ On Debian 13 ARM64, the AppImage runtime needs `libz.so`, which is provided by [
 
 Open a Word file from the File menu. Quire keeps the imported file as a local draft and leaves the source file on disk untouched. Rename the draft in the title field. Save DOCX creates a copy through your browser’s download flow or the desktop save dialog.
 
+Quire opens Strict OOXML documents and templates (`.docx` and `.dotx`) as editable drafts. It converts supported markup and measurements on import, then exports a standard Transitional Word copy. [Microsoft Open XML format documentation](https://learn.microsoft.com/en-us/office/open-xml/about-the-open-xml-sdk)
+
 Choose **File → Templates** to browse editable layouts for planning, reporting, writing, operations, and education. Search by name, topic, or section heading. Start a grant proposal, documentary storyboard, workshop guide, or another document as a fresh local draft. Template headings, tables, and styles carry into DOCX exports.
 
 Choose **File → Add to My templates** to keep a reusable copy of the current document, including its Quire attachments, on this device. Choose **My templates** in the gallery to find your copies. Each use starts an independent draft. Use **Save Word template (.dotx)** to export a reusable file for Word and **Open Word file** to open an existing DOTX as a draft.

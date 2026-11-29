@@ -353,4 +353,19 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click('#file-menu summary');
   await click('[data-action="inspect-vba"]');
   await expect.poll(() => read('#vba-source')).toContain('Reviewed by Noël');
+  await click('#vba-done');
+
+  for (const part of directory.file(/^(?:word\/[^/]+\.xml|.*\.rels)$/)) {
+    const source = await part.async('string');
+    directory.file(part.name, source
+      .replaceAll('http://schemas.openxmlformats.org/wordprocessingml/2006/main', 'http://purl.oclc.org/ooxml/wordprocessingml/main')
+      .replaceAll('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'http://purl.oclc.org/ooxml/officeDocument/relationships'));
+  }
+  await supplyFile('#file-input', 'Strict directory.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    await directory.generateAsync({ type: 'base64' }));
+  await expect.poll(() => read('#doc-name', 'value')).toBe('Strict directory');
+  await expect.poll(() => read(page)).toContain('Milestones');
+  await click('[aria-label="Save DOCX"]');
+  const strictCopy = await wordDownload('Strict directory.docx');
+  assert.match(await strictCopy.file('word/document.xml').async('string'), /xmlns:w="http:\/\/schemas.openxmlformats.org\/wordprocessingml\/2006\/main"/);
 });

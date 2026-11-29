@@ -1396,6 +1396,52 @@ test('starts a facilitator guide from Education and reuses its Word template', a
   await expect(editable(page)).toContainText('If the group needs more time');
 });
 
+test('imports Strict Word documents and templates with their table, footer, measures, and hyperlink', async ({ page }, info) => {
+  await openWorkspace(page);
+  const template = await captureDocx(page, info, 'strict-template-base.docx');
+  const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const r = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const strictWord = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+  const strictRels = 'http://purl.oclc.org/ooxml/officeDocument/relationships';
+  const read = (part: string) => template.file(part)!.async('string');
+  const visit = (part: string, update: (source: string) => string) => read(part).then((source) => { template.file(part, update(source)); });
+  await addWordFooter(template, '<w:r><w:t>Strict running footer</w:t></w:r>');
+  await visit('word/document.xml', (source) => source
+    .replace(/(<w:body\b[^>]*>)[\s\S]*?(<w:sectPr\b)/, '$1' +
+      '<w:p><w:r><w:t>Strict project schedule</w:t></w:r></w:p>' +
+      `<w:p><w:hyperlink r:id="rIdStrictText"><w:r><w:t>${strictWord}</w:t></w:r></w:hyperlink></w:p>` +
+      '<w:tbl><w:tblPr><w:tblW w:w="60%" w:type="pct"/></w:tblPr>' +
+      '<w:tblGrid><w:gridCol w:w="2in"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2in" w:type="dxa"/></w:tcPr>' +
+      '<w:p><w:r><w:t>Milestone due</w:t></w:r></w:p></w:tc></w:tr></w:tbl>$2')
+    .replace(/<w:pgSz\b[^>]*\/>/, '<w:pgSz w:w="8.5in" w:h="11in"/>'));
+  await visit('word/_rels/document.xml.rels', (source) => source.replace('</Relationships>',
+    `<Relationship Id="rIdStrictText" Type="${r}/hyperlink" Target="https://example.test/milestones" TargetMode="External"/></Relationships>`));
+  for (const part of Object.keys(template.files).filter((path) => /^(?:word\/[^/]+\.xml|.*\.rels)$/.test(path))) {
+    await visit(part, (source) => source.replaceAll(w, strictWord).replaceAll(r, strictRels));
+  }
+  const source = await template.generateAsync({ type: 'nodebuffer' });
+  await openFile(page, 'Strict source.docx', source);
+  await expect(editable(page)).toContainText('Strict project schedule');
+  await expect(editable(page)).toContainText('Milestone due');
+  await expect(page.getByText('Strict running footer', { exact: true })).toBeVisible();
+  const result = await captureDocx(page, info, 'strict-imported.docx');
+  const body = await result.file('word/document.xml')!.async('string');
+  expect(body).toContain('xmlns:w="' + w + '"');
+  expect(body).toContain('>' + strictWord + '</w:t>');
+  expect(body).toMatch(/<w:pgSz[^>]*w:w="12240"[^>]*w:h="15840"/);
+  expect(body).toMatch(/<w:gridCol[^>]*w:w="2880"/);
+  expect(await result.file('word/_rels/document.xml.rels')!.async('string')).toContain('https://example.test/milestones');
+
+  await visit('[Content_Types].xml', (source) => source.replace(
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml', dotxMain));
+  await page.locator('#file-input').setInputFiles({
+    name: 'Strict reusable.dotx', mimeType: dotxMime, buffer: await template.generateAsync({ type: 'nodebuffer' }),
+  });
+  await expect(page.locator('#doc-name')).toHaveValue('Strict reusable');
+  await expect(editable(page)).toContainText('Milestone due');
+  await expect(page.getByText('Strict running footer', { exact: true })).toBeVisible();
+});
+
 test('exports and opens a reusable DOTX template with its table, styles, and attachment', async ({ page }, info) => {
   await openWorkspace(page);
   await page.locator('#file-menu summary').click();
