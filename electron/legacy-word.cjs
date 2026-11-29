@@ -10,8 +10,10 @@ const maxSize = 128 * 1024 * 1024;
 const compoundFile = Buffer.from('d0cf11e0a1b11ae1', 'hex');
 const zip = Buffer.from('504b0304', 'hex');
 const formats = {
-  doc: { signature: compoundFile, filter: 'MS Word 97' },
-  docx: { signature: zip, filter: 'Office Open XML Text' },
+  doc: { signature: compoundFile, filter: 'MS Word 97', target: 'docx' },
+  docx: { signature: zip, filter: 'Office Open XML Text', target: 'doc' },
+  dot: { signature: compoundFile, filter: 'MS Word 97 Vorlage', target: 'dotx' },
+  dotx: { signature: zip, filter: 'Office Open XML Text Template', target: 'dot' },
 };
 const conversionProfile = `<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
@@ -52,12 +54,11 @@ async function runOffice(args) {
 }
 
 async function convertLegacyWord(bytes, from) {
-  const to = from === 'doc' ? 'docx' : 'doc';
+  const source = formats[from];
+  const to = source.target;
   if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > maxSize ||
-      !Buffer.from(bytes).subarray(0, formats[from].signature.length).equals(formats[from].signature)) {
-    throw new Error(from === 'doc'
-      ? 'Choose a readable Word 97–2003 .doc file of 128 MB or less.'
-      : 'The exported DOCX must be 128 MB or less for legacy conversion.');
+      !Buffer.from(bytes).subarray(0, source.signature.length).equals(source.signature)) {
+    throw new Error(`Legacy conversion requires a readable .${from} file of 128 MB or less.`);
   }
 
   const directory = await mkdtemp(join(tmpdir(), 'quire-word-'));
@@ -73,7 +74,7 @@ async function convertLegacyWord(bytes, from) {
     await runOffice([
       '-env:UserInstallation=' + pathToFileURL(profile).href,
       '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--norestore',
-      '--infilter=' + formats[from].filter,
+      '--infilter=' + source.filter,
       '--convert-to', to + ':' + formats[to].filter, '--outdir', outputDirectory, input,
     ]);
     const output = join(outputDirectory, 'document.' + to);

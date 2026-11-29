@@ -922,9 +922,11 @@ test('round-trips DOTM templates with existing VBA and macro-enabled templates w
 
 test('explains desktop conversion when a browser is given a legacy Word file', async ({ page }) => {
   await openWorkspace(page);
-  await page.locator('#file-input').setInputFiles({ name: 'Legacy.doc', mimeType: 'application/msword', buffer: Buffer.alloc(8) });
-  await expect(page.locator('#notice')).toHaveText('Open .doc files in Quire Writer desktop with LibreOffice installed.');
-  await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+  for (const extension of ['doc', 'dot']) {
+    await page.locator('#file-input').setInputFiles({ name: `Legacy.${extension}`, mimeType: 'application/msword', buffer: Buffer.alloc(8) });
+    await expect(page.locator('#notice')).toHaveText(`Open .${extension} files in Quire Writer desktop with LibreOffice installed.`);
+    await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+  }
 });
 
 test('evaluates Word numeric and date picture switches in an imported template', async ({ page }, info) => {

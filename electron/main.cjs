@@ -30,7 +30,10 @@ function authorized(event) {
 }
 
 const documentFile = { extension: 'docx', description: 'Word document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.docx$/i };
-const legacyFile = { extension: 'doc', description: 'Word 97–2003 document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.doc$/i };
+const legacyFiles = {
+  doc: { extension: 'doc', description: 'Word 97–2003 document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.doc$/i },
+  dot: { extension: 'dot', description: 'Word 97–2003 template', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.dot$/i },
+};
 const macroFile = { extension: 'docm', description: 'Macro-enabled Word document', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.docm$/i };
 const templateFile = { extension: 'dotx', description: 'Word template', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.dotx$/i };
 const macroTemplateFile = { extension: 'dotm', description: 'Macro-enabled Word template', filename: /^[^<>:"/\\|?*\u0000-\u001F]{1,140}\.dotm$/i };
@@ -109,11 +112,14 @@ app.whenReady().then(() => {
   ipcMain.handle('quire:save-docm', (event, name, bytes) => saveFile(event, name, bytes, macroFile));
   ipcMain.handle('quire:save-dotx', (event, name, bytes) => saveFile(event, name, bytes, templateFile));
   ipcMain.handle('quire:save-dotm', (event, name, bytes) => saveFile(event, name, bytes, macroTemplateFile));
-  ipcMain.handle('quire:save-doc', (event, name, bytes) =>
-    saveFile(event, name, bytes, legacyFile, (source) => convertLegacyWord(source, 'docx')));
-  ipcMain.handle('quire:import-doc', (event, bytes) => {
+  ipcMain.handle('quire:save-legacy', (event, name, bytes, format) => {
+    if (format !== 'doc' && format !== 'dot') throw new Error('Invalid legacy Word save format.');
+    return saveFile(event, name, bytes, legacyFiles[format], (source) => convertLegacyWord(source, format + 'x'));
+  });
+  ipcMain.handle('quire:import-legacy', (event, bytes, format) => {
     authorized(event);
-    return convertLegacyWord(bytes, 'doc');
+    if (format !== 'doc' && format !== 'dot') throw new Error('Invalid legacy Word import format.');
+    return convertLegacyWord(bytes, format);
   });
   ipcMain.handle('quire:save-zip', (event, name, bytes) => saveFile(event, name, bytes, archiveFile));
   ipcMain.handle('quire:save-attachment', (event, name, bytes) => saveFile(event, name, bytes, attachmentFile));

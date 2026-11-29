@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { _electron, expect } from '@playwright/test';
 import JSZip from 'jszip';
+import { CFB } from 'xlsx';
 import { startServer, stopServer } from './fixtures/collaboration-server.ts';
 import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook.ts';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
@@ -173,6 +174,63 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Decision memo');
     await expect(page.locator('.document-editor:not(.staging)')).toContainText('Options considered');
     await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  } finally {
+    await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('desktop round-trips a Word 97–2003 template as an independent editable draft', {
+  timeout: 65_000, skip: !process.env.QUIRE_TEST_LEGACY,
+}, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-dot-'));
+  let application;
+  try {
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    const name = page.getByRole('textbox', { name: 'Document name' });
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Templates…', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Templates' }).getByRole('button', { name: 'Project brief', exact: true }).click();
+    await expect(name).toHaveValue('Project brief');
+
+    const legacy = join(temp, 'Reusable project brief.DOT');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async (_owner, options) => {
+        if (options.filters[0].extensions[0] !== 'dot') throw new Error('Expected the legacy template save dialog.');
+        return { filePath, canceled: false };
+      };
+    }, legacy);
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Save Word 97–2003 template (.dot)…', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Project brief.dot', { timeout: 30_000 });
+    const original = await readFile(legacy);
+    const container = CFB.read(original, { type: 'buffer' });
+    const fib = Buffer.from(CFB.find(container, 'WordDocument').content);
+    assert.equal(fib.readUInt16LE(0), 0xa5ec);
+    assert.equal(fib.readUInt16LE(10) & 1, 1, 'The binary Word file has its template flag set.');
+
+    await page.locator('#file-input').setInputFiles(legacy);
+    await expect(name).toHaveValue('Reusable project brief', { timeout: 30_000 });
+    await expect(page.locator('#notice')).toHaveText('Imported the .dot template as an editable draft.');
+    await expect(page.locator('.document-editor:not(.staging)')).toContainText('Target date');
+    await name.fill('A separate proposal');
+    await name.press('Enter');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+    await page.locator('#file-input').setInputFiles(legacy);
+    await expect(name).toHaveValue('Reusable project brief', { timeout: 30_000 });
+    assert.deepEqual(await readFile(legacy), original);
+
+    const modern = join(temp, 'Reusable project brief.dotx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, modern);
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Save Word template (.dotx)…', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Reusable project brief.dotx');
+    const template = await JSZip.loadAsync(await readFile(modern));
+    assert.match(await template.file('[Content_Types].xml').async('string'), /wordprocessingml\.template\.main\+xml/);
+    assert.match(await template.file('word/document.xml').async('string'), /<w:tbl>[\s\S]*?Target date[\s\S]*?<\/w:tbl>/);
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

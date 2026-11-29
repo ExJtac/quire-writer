@@ -6,7 +6,7 @@ import { packageAttachments } from './attachment-package';
 import { readAttachmentFiles, type Attachment } from './attachments';
 import {
   archiveName, DOCX, documentName, downloadName, importedDocumentName, loadWordFile, saveWordTemplate, starterDocument,
-  styledDocument, wordFormats, type MacroFormat, type WordFormat,
+  styledDocument, wordFormats, type LegacyWordFormat, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
 import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
@@ -31,8 +31,8 @@ declare global {
       saveDocm: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       saveDotx: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       saveDotm: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
-      saveLegacyDoc: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
-      importLegacyDoc: (bytes: ArrayBuffer) => Promise<ArrayBuffer>;
+      saveLegacyWord: (name: string, bytes: ArrayBuffer, format: LegacyWordFormat) => Promise<boolean>;
+      importLegacyWord: (bytes: ArrayBuffer, format: LegacyWordFormat) => Promise<ArrayBuffer>;
       saveZip: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       saveAttachment: (name: string, bytes: ArrayBuffer) => Promise<boolean>;
       print: () => Promise<void>;
@@ -62,7 +62,8 @@ app.innerHTML = `
           <button data-action="save-macro-template" id="save-macro-template-action" hidden>Save Word template with VBA (.dotm)…</button>
           <button data-action="keep-template">Add to My templates</button>
           <button data-action="inspect-vba" id="inspect-vba-action" hidden>Inspect VBA project…</button>
-          ${window.quireDesktop ? '<button data-action="save-legacy">Save Word 97–2003 (.doc)…</button>' : ''}
+          ${window.quireDesktop ? '<button data-action="save-legacy">Save Word 97–2003 (.doc)…</button>' +
+            '<button data-action="save-legacy-template">Save Word 97–2003 template (.dot)…</button>' : ''}
           <button data-action="duplicate"><i data-lucide="file-text"></i>Duplicate local draft</button>
           <button data-action="save-version">Save a version</button>
           <button data-action="history">Version history…</button>
@@ -71,7 +72,7 @@ app.innerHTML = `
         </div>
       </details>
       <button class="primary" data-action="download" aria-label="Save DOCX" disabled><i data-lucide="download"></i><span>Save DOCX</span></button>
-      <input id="file-input" type="file" accept="${Object.entries(wordFormats).flatMap(([extension, format]) => ['.' + extension, format.mime]).join(',')}${window.quireDesktop ? ',.doc,application/msword' : ''}" hidden>
+      <input id="file-input" type="file" accept="${Object.entries(wordFormats).flatMap(([extension, format]) => ['.' + extension, format.mime]).join(',')}${window.quireDesktop ? ',.doc,.dot,application/msword' : ''}" hidden>
     </div>
   </header>
   <section class="tools" aria-label="Editing controls">
@@ -513,14 +514,15 @@ async function saveCopy(): Promise<void> {
   await saveFile(filename, await withAttachments(session, blob), 'docx');
 }
 
-async function saveLegacyCopy(): Promise<void> {
+async function saveLegacyCopy(format: LegacyWordFormat): Promise<void> {
   const session = current;
   if (!session || !window.quireDesktop) return;
   const attachments = session.room ? await session.room.attachments.snapshot() : session.attachments;
   if (attachments?.length) throw new Error('Save in a modern Word format to keep this document’s attachments.');
-  const filename = archiveName(nameInput.value, '.doc');
+  const filename = archiveName(nameInput.value, `.${format}`);
   const blob = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
-  if (await window.quireDesktop.saveLegacyDoc(filename, await blob.arrayBuffer())) tell(`Saved ${filename}`);
+  const source = format === 'dot' ? await saveWordTemplate(blob) : blob;
+  if (await window.quireDesktop.saveLegacyWord(filename, await source.arrayBuffer(), format)) tell(`Saved ${filename}`);
 }
 
 async function saveMacroCopy(format: MacroFormat): Promise<void> {
@@ -858,7 +860,10 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       void work(saveCopy);
       break;
     case 'save-legacy':
-      void work(saveLegacyCopy);
+      void work(() => saveLegacyCopy('doc'));
+      break;
+    case 'save-legacy-template':
+      void work(() => saveLegacyCopy('dot'));
       break;
     case 'save-macro':
       void work(() => saveMacroCopy('docm'));
@@ -1067,10 +1072,10 @@ fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   fileInput.value = '';
   if (file) void work(async () => {
-    const format = file.name.split('.').pop()?.toLowerCase();
+    const format = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
     const imported = format === 'docm' || format === 'dotm'
       ? await openMacroDocument(file, format)
-      : { ...await loadWordFile(file, window.quireDesktop?.importLegacyDoc), macros: undefined, macroFormat: undefined };
+      : { ...await loadWordFile(file, format, window.quireDesktop?.importLegacyWord), macros: undefined, macroFormat: undefined };
     const attachments = imported.payloads.map(({ attachment }) => attachment);
     await openDocument({
       ...unsavedDocument(imported.file, importedDocumentName(file.name),
@@ -1078,6 +1083,7 @@ fileInput.addEventListener('change', () => {
       attachmentBytes: new Map(imported.payloads.map(({ attachment, bytes }) => [attachment.digest, bytes])),
     });
     if (format === 'doc') tell('Imported the .doc file as a DOCX draft.');
+    if (format === 'dot') tell('Imported the .dot template as an editable draft.');
     if (imported.macros && imported.macroFormat) tell(`Opened the ${imported.macroFormat.toUpperCase()} and retained its VBA project.`);
   });
 });

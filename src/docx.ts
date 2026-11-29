@@ -21,6 +21,7 @@ export const wordFormats = {
 } as const;
 export type WordFormat = keyof typeof wordFormats;
 export type MacroFormat = 'docm' | 'dotm';
+export type LegacyWordFormat = 'doc' | 'dot';
 export const vbaProjectRelationship = 'http://schemas.microsoft.com/office/2006/relationships/vbaProject';
 const officeDocumentRelationship = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument';
 const mainType = wordFormats.docx.mainType;
@@ -31,26 +32,28 @@ export function documentName(value: string): string {
 }
 
 export function importedDocumentName(filename: string): string {
-  return documentName(filename.replace(/\.(?:doc[xm]?|dot[xm])$/i, '')).slice(0, 140);
+  return documentName(filename.replace(/\.(?:doc|dot)[xm]?$/i, '')).slice(0, 140);
 }
 
 export type OpenedWord = { file: Blob; payloads: AttachmentPayload[] };
 
-export async function loadWordFile(file: File, importLegacy?: (bytes: ArrayBuffer) => Promise<ArrayBuffer>): Promise<OpenedWord> {
-  if (/\.dotx$/i.test(file.name)) return loadPlainWord(file, 'dotx');
-  if (/\.docx$/i.test(file.name)) return loadPlainWord(file, 'docx');
-  if (!/\.doc$/i.test(file.name)) throw new Error('Choose a supported Word document or template.');
-  if (!importLegacy) throw new Error('Open .doc files in Quire Writer desktop with LibreOffice installed.');
-  if (file.size > 128 * 1024 * 1024) throw new Error('Choose a Word 97–2003 .doc file of 128 MB or less.');
-  const bytes = await importLegacy(await file.arrayBuffer());
-  return loadPlainWord(new Blob([bytes], { type: DOCX }), 'docx');
+export async function loadWordFile(file: File, format: string | undefined,
+  importLegacy?: (bytes: ArrayBuffer, format: LegacyWordFormat) => Promise<ArrayBuffer>,
+): Promise<OpenedWord> {
+  if (format === 'docx' || format === 'dotx') return loadPlainWord(file, format);
+  if (format !== 'doc' && format !== 'dot') throw new Error('Choose a supported Word document or template.');
+  if (!importLegacy) throw new Error(`Open .${format} files in Quire Writer desktop with LibreOffice installed.`);
+  if (file.size > 128 * 1024 * 1024) throw new Error(`Choose a Word 97–2003 .${format} file of 128 MB or less.`);
+  const target = format === 'doc' ? 'docx' : 'dotx';
+  const bytes = await importLegacy(await file.arrayBuffer(), format);
+  return loadPlainWord(new Blob([bytes], { type: wordFormats[target].mime }), target);
 }
 
 export function downloadName(value: string): string {
   return archiveName(value, '.docx');
 }
 
-export function archiveName(value: string, extension: `.${WordFormat | 'doc' | 'zip'}`): string {
+export function archiveName(value: string, extension: `.${WordFormat | LegacyWordFormat | 'zip'}`): string {
   const name = documentName(value).replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').replace(/[. ]+$/, '');
   return (name || 'Untitled document').slice(0, 140) + extension;
 }
