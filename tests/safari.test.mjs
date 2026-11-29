@@ -10,24 +10,35 @@ import { preview } from 'vite';
 
 const host = '127.0.0.1';
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
+const controlsOnly = process.env.QUIRE_SAFARI_MEDIA_CONTROLS === '1';
 
-async function probeMediaControls(paths) {
-  const report = (data) => fetch('/_safari_media_events', { method: 'POST', body: JSON.stringify(data) });
-  await report({ control: 'page-ready' });
+function bindMediaControls(paths) {
   for (const path of paths) {
-    const video = document.createElement('video');
-    video.muted = true;
-    video.playsInline = true;
-    video.width = 48;
-    video.height = 32;
-    video.src = '/_safari_media_control' + path;
-    document.body.append(video);
-    let rejection;
-    video.play().catch((error) => { rejection = String(error); });
-    await new Promise((resolve) => setTimeout(resolve, 2500));
-    await report({ control: path, width: video.videoWidth, time: video.currentTime, code: video.error?.code, rejection });
-    video.pause();
-    video.remove();
+    const button = document.createElement('button');
+    button.textContent = 'Play ' + path.slice(1);
+    button.id = path.slice(1).replace('.', '-');
+    document.body.append(button);
+    button.addEventListener('click', () => {
+      const report = (event, data) => fetch('/_safari_media_events', {
+        method: 'POST', body: JSON.stringify({ control: path, event, ...data }),
+      });
+      void report('clicked', { activated: navigator.userActivation?.isActive });
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.width = 48;
+      video.height = 32;
+      document.body.append(video);
+      video.src = '/_safari_media_control' + path;
+      let rejection;
+      video.play().catch((error) => { rejection = String(error); });
+      setTimeout(() => {
+        void report('result', { width: video.videoWidth, time: video.currentTime, state: video.readyState,
+          code: video.error?.code, rejection });
+        video.pause();
+        video.remove();
+      }, 2500);
+    }, { once: true });
   }
 }
 
@@ -39,13 +50,15 @@ async function availablePort() {
   return port;
 }
 
-test('desktop Safari opens a template, plays an attachment, and exports a Word merge', { timeout: 120_000 }, async (t) => {
+const scenario = controlsOnly ? 'desktop Safari plays standalone HTTP media' :
+  'desktop Safari opens a template, plays an attachment, and exports a Word merge';
+test(scenario, { timeout: 120_000 }, async (t) => {
   const mediaEvents = [];
   const controls = new Map();
   for (const [name, fixture, type] of [
-    ['recording.webm', 'test-video.webm.base64', 'video/webm'],
-    ['finalized.webm', 'test-video-finalized.webm.base64', 'video/webm'],
     ['baseline.mp4', 'test-video-h264.mp4.base64', 'video/mp4'],
+    ['finalized.webm', 'test-video-finalized.webm.base64', 'video/webm'],
+    ['recording.webm', 'test-video.webm.base64', 'video/webm'],
   ]) {
     controls.set('/' + name, {
       type, bytes: Buffer.from(await readFile(new URL('./fixtures/' + fixture, import.meta.url), 'utf8'), 'base64'),
@@ -61,7 +74,7 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
           if (request.url === '/') {
             response.writeHead(200, { 'Content-Type': 'text/html' }).end(
               `<!doctype html><title>Safari video control</title><body><script>
-                addEventListener('load', () => setTimeout(() => (${probeMediaControls})(${JSON.stringify([...controls.keys()])}), 0));
+                (${bindMediaControls})(${JSON.stringify([...controls.keys()])});
               </script>`,
             );
             return;
@@ -143,6 +156,23 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     }, selector, name, type, base64);
   }
 
+  if (controlsOnly) {
+    await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
+    try {
+      for (const path of controls.keys()) {
+        await click('#' + path.slice(1).replace('.', '-'));
+        await expect.poll(() => mediaEvents.some(({ control, event }) => control === path && event === 'result'),
+          { timeout: 12_000, message: `Safari should report playback for standalone ${path}` }).toBe(true);
+      }
+    } finally {
+      t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(mediaEvents)}`);
+    }
+    for (const result of mediaEvents.filter(({ event }) => event === 'result')) {
+      assert(result.width === 48 && result.time > 0.05, `Safari could not play standalone ${result.control}`);
+    }
+    return;
+  }
+
   await command('POST', `${session}/url`, { url: origin });
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
   await click('#file-menu summary');
@@ -188,14 +218,6 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
     await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
   } catch (error) {
     t.diagnostic(`Safari media events ${JSON.stringify(mediaEvents)}`);
-    mediaEvents.length = 0;
-    try {
-      await command('POST', `${session}/url`, { url: `${origin}/_safari_media_control/` });
-      await expect.poll(() => mediaEvents.filter(({ control }) => controls.has(control)).length, { timeout: 12_000 }).toBe(controls.size);
-    } catch (cause) {
-      t.diagnostic(`Safari media controls did not finish: ${cause.message}`);
-    }
-    t.diagnostic(`Safari independent HTTP controls ${JSON.stringify(mediaEvents)}`);
     throw error;
   }
   await click('#attachment-done');

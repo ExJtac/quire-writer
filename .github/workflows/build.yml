@@ -19,7 +19,12 @@ on:
         options:
           - macos-15
           - macos-15-intel
+          - macos-26
         default: macos-15
+      safari_media_controls:
+        description: Compare native Safari playback against standalone HTTP video files
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -47,9 +52,11 @@ jobs:
 
   safari:
     if: ${{ !inputs.webkit_mail_merge }}
-    name: Desktop Safari
+    name: ${{ inputs.safari_media_controls && 'Desktop Safari media controls' || 'Desktop Safari' }}
     runs-on: ${{ inputs.safari_runner || 'macos-15' }}
     timeout-minutes: 10
+    env:
+      QUIRE_SAFARI_MEDIA_CONTROLS: ${{ inputs.safari_media_controls && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -64,7 +71,7 @@ jobs:
           npm run test:safari
 
   build:
-    if: ${{ !inputs.webkit_mail_merge && !inputs.safari_only }}
+    if: ${{ !inputs.webkit_mail_merge && !inputs.safari_only && !inputs.safari_media_controls }}
     strategy:
       fail-fast: false
       matrix:
