@@ -2,8 +2,46 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 
 const root = new URL('../node_modules/superdoc/', import.meta.url);
-const { version } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+const manifestPath = new URL('package.json', root);
+const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+const { version } = manifest;
 assert.equal(version, '1.46.3', 'Recheck the DOCX and editor fixes when upgrading SuperDoc.');
+
+// Use the same password verification before Quire's document package validation.
+const cryptoEntry = './dist/chunks/decrypt-docx-p5cG_KjI.es.js';
+const cryptoTypes = './dist/super-editor/src/editors/v1/core/ooxml-encryption/decrypt-docx.d.ts';
+const cryptoPath = new URL(cryptoEntry, root);
+const cryptoSource = await readFile(cryptoPath, 'utf8');
+assert(cryptoSource.includes('export { decryptDocxIfNeeded };'), 'The SuperDoc password verifier changed.');
+if (!manifest.exports['./quire-word-crypto']) {
+  manifest.exports['./quire-word-crypto'] = { types: cryptoTypes, import: cryptoEntry };
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+}
+// Agile uses the same iterated password hash for all three verification keys.
+// Derive it once per password attempt and keep each key's block constant.
+const seed = [
+  'async function deriveKeySeed(password, salt, spinCount, algo) {',
+  '\tlet h = await hash(algo, concat(salt, encodeUtf16le(password)));',
+  '\tfor (let i = 0; i < spinCount; i++) h = await hash(algo, concat(uint32LE(i), h));',
+  '\treturn h;',
+  '}',
+  'async function deriveKey(h, keyBits, algo, blockKey) {',
+].join('\n');
+if (!cryptoSource.includes(seed)) {
+  const originalKey = [
+    'async function deriveKey(password, salt, spinCount, keyBits, hashAlgorithm, blockKey) {',
+    '\tconst algo = toWebCryptoHash(hashAlgorithm);',
+    '\tlet h = await hash(algo, concat(salt, encodeUtf16le(password)));',
+    '\tfor (let i = 0; i < spinCount; i++) h = await hash(algo, concat(uint32LE(i), h));',
+  ].join('\n');
+  const calls = 'deriveKey(password, passwordSalt, spinCount, passwordKeyBits, passwordHashAlgorithm,';
+  const args = 'const { passwordSalt, spinCount, passwordHashAlgorithm, passwordKeyBits, passwordBlockSize } = params;';
+  assert(cryptoSource.includes(originalKey) && cryptoSource.split(calls).length === 4 && cryptoSource.split(args).length === 2,
+    'The SuperDoc Agile key derivation changed.');
+  await writeFile(cryptoPath, cryptoSource.replace(originalKey, seed)
+    .replace(args, args + '\n\tconst algo = toWebCryptoHash(passwordHashAlgorithm);\n\tconst seed = await deriveKeySeed(password, passwordSalt, spinCount, algo);')
+    .replaceAll(calls, 'deriveKey(seed, passwordKeyBits, algo,'));
+}
 
 // The pinned release ships the endnote translator and registers it for import.
 // Register that same translator in the WordprocessingML export dispatcher.

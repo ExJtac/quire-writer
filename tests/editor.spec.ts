@@ -1396,6 +1396,38 @@ test('starts a facilitator guide from Education and reuses its Word template', a
   await expect(editable(page)).toContainText('If the group needs more time');
 });
 
+test('opens a password-protected Word file locally and keeps the current draft when canceled', async ({ page }, info) => {
+  test.setTimeout(100_000);
+  await openWorkspace(page);
+  const file = {
+    name: 'Password sample.docx', mimeType,
+    buffer: Buffer.from(await readFile(new URL('./fixtures/password-protected.docx.base64', import.meta.url), 'utf8'), 'base64'),
+  };
+  const dialog = page.getByRole('dialog', { name: 'Open password-protected Word file' });
+  await page.locator('#file-input').setInputFiles(file);
+  await expect(dialog).toBeVisible();
+  const password = dialog.getByLabel('Document password', { exact: true });
+  await password.fill('Quire fixture 2026!');
+  await dialog.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('Unlocking the document…');
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(page.locator('#canvas')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.locator('#doc-name')).toHaveValue('Welcome to Quire');
+
+  await page.locator('#file-input').setInputFiles(file);
+  await password.fill('deliberately incorrect');
+  await dialog.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('The document password is incorrect.', { timeout: 45_000 });
+  await expect(password).toHaveValue('');
+  await password.fill('Quire fixture 2026!');
+  await dialog.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(dialog).not.toBeVisible({ timeout: 45_000 });
+  await expect(page.locator('#doc-name')).toHaveValue('Password sample');
+  await expect(editable(page)).toContainText('Quire password test document');
+  const output = await captureDocx(page, info, 'unlocked-draft.docx');
+  expect(await output.file('word/document.xml')!.async('string')).toContain('Quire password test document');
+});
+
 test('imports Strict Word documents and templates with their table, footer, measures, and hyperlink', async ({ page }, info) => {
   await openWorkspace(page);
   const template = await captureDocx(page, info, 'strict-template-base.docx');

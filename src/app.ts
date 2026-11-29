@@ -25,6 +25,7 @@ import {
 } from './storage';
 import { bindTemplates, templateMarkup } from './template-controls';
 import { bindVbaInspector, vbaMarkup } from './vba-controls';
+import { bindWordPassword, wordPasswordMarkup } from './word-password';
 
 declare global {
   interface Window {
@@ -181,6 +182,7 @@ app.innerHTML = `
   ${attachmentMarkup}
   ${templateMarkup}
   ${vbaMarkup}
+  ${wordPasswordMarkup}
   <footer class="status-bar">
     <div class="document-stats"><span id="pages">Page —</span><span id="words">— words</span></div>
     <span class="notice" id="notice" role="status"></span>
@@ -1088,14 +1090,17 @@ annotationDialog.addEventListener('close', () => {
   editor?.focus();
 });
 
+const unlockWordFile = bindWordPassword(document.querySelector<HTMLDialogElement>('#word-password')!);
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   fileInput.value = '';
   if (file) void work(async () => {
     const format = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
+    const opened = await unlockWordFile(file, format);
+    if (!opened) return;
     const imported = format === 'docm' || format === 'dotm'
-      ? await openMacroDocument(file, format)
-      : { ...await loadWordFile(file, format, window.quireDesktop?.importLegacyWord), macros: undefined, macroFormat: undefined };
+      ? await openMacroDocument(opened, format)
+      : { ...await loadWordFile(opened, format, window.quireDesktop?.importLegacyWord), macros: undefined, macroFormat: undefined };
     const attachments = imported.payloads.map(({ attachment }) => attachment);
     await openDocument({
       ...unsavedDocument(imported.file, importedDocumentName(file.name),

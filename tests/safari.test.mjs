@@ -368,4 +368,13 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click('[aria-label="Save DOCX"]');
   const strictCopy = await wordDownload('Strict directory.docx');
   assert.match(await strictCopy.file('word/document.xml').async('string'), /xmlns:w="http:\/\/schemas.openxmlformats.org\/wordprocessingml\/2006\/main"/);
+
+  const encrypted = await readFile(new URL('./fixtures/password-protected.docx.base64', import.meta.url), 'utf8');
+  await supplyFile('#file-input', 'Protected sample.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    encrypted.replace(/\s/g, ''));
+  await expect.poll(() => read('#word-password-name')).toBe('Protected sample.docx');
+  await execute(() => { document.querySelector('#word-password-value').value = 'Quire fixture 2026!'; });
+  await click('#word-password-unlock');
+  await expect.poll(() => read('#doc-name', 'value'), { timeout: 40_000 }).toBe('Protected sample');
+  await expect.poll(() => read(page)).toContain('Quire password test document');
 });

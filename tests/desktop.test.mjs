@@ -342,6 +342,34 @@ test('desktop merges an Excel named range into recipient, directory, and barcode
   }
 });
 
+test('desktop opens a password-protected Word file and saves an editable copy', { timeout: 45_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-password-'));
+  let application;
+  try {
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    const encrypted = await readFile(new URL('./fixtures/password-protected.docx.base64', import.meta.url), 'utf8');
+    await page.locator('#file-input').setInputFiles({ name: 'Protected desktop.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: Buffer.from(encrypted, 'base64') });
+    const dialog = page.getByRole('dialog', { name: 'Open password-protected Word file' });
+    await dialog.getByLabel('Document password', { exact: true }).fill('Quire fixture 2026!');
+    await dialog.getByRole('button', { name: 'Open protected file' }).click();
+    await expect(page.locator('#doc-name')).toHaveValue('Protected desktop', { timeout: 25_000 });
+    await expect(page.locator('.document-editor:not(.staging)')).toContainText('Quire password test document');
+    const destination = join(temp, 'Unlocked copy.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, destination);
+    await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Protected desktop.docx');
+    const docx = await JSZip.loadAsync(await readFile(destination));
+    assert.match(await docx.file('word/document.xml').async('string'), /Quire password test document/);
+  } finally {
+    await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test('desktop inspects and edits VBA, then saves Word files and source through native dialogs', { timeout: 60_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-vba-'));
   let application;
