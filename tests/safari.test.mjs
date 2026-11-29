@@ -28,10 +28,14 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
       name: 'record-safari-media-events',
       configurePreviewServer(server) {
         server.middlewares.use('/_safari_media_events', (request, response) => {
-          request.on('data', (data) => {
-            if (mediaEvents.length < 20) mediaEvents.push(String(data).slice(0, 400));
+          let body = '';
+          request.on('data', (data) => { if (body.length < 1000) body += String(data).slice(0, 1000); });
+          request.on('end', () => {
+            if (mediaEvents.length < 20) {
+              try { mediaEvents.push(JSON.parse(body)); } catch { mediaEvents.push({ invalid: body }); }
+            }
+            response.writeHead(204).end();
           });
-          request.on('end', () => response.writeHead(204).end());
         });
       },
     }],
@@ -100,45 +104,26 @@ test('desktop Safari opens a template, plays an attachment, and exports a Word m
   await click('.quick-menu summary');
   await click('[data-action="attachments"]');
   await execute(() => {
-    for (const event of ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'error']) {
+    const report = (data) => navigator.sendBeacon('/_safari_media_events', JSON.stringify(data));
+    for (const event of ['loadstart', 'loadedmetadata', 'playing', 'timeupdate', 'error']) {
       document.addEventListener(event, ({ target }) => {
-        if (target instanceof HTMLVideoElement && target.closest('#attachment-preview')) {
-          navigator.sendBeacon('/_safari_media_events', JSON.stringify({ event, readyState: target.readyState,
-            width: target.videoWidth, code: target.error?.code, message: target.error?.message }));
+        if (!(target instanceof HTMLVideoElement) || !target.closest('#attachment-preview')) return;
+        report({ event, width: target.videoWidth, time: target.currentTime, code: target.error?.code, message: target.error?.message });
+        if (event === 'loadedmetadata') {
+          target.muted = true;
+          target.play().catch((error) => report({ event: 'play-rejected', message: String(error) }));
         }
       }, true);
     }
   });
   const video = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
-  await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
-  await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
-  await expect.poll(() => execute(() => Boolean(document.querySelector('#attachment-preview video')))).toBe(true);
-  await execute(() => {
-    const player = document.querySelector('#attachment-preview video');
-    // A WebDriver click gives play() the same user activation as the native controls.
-    const play = document.createElement('button');
-    play.type = 'button';
-    play.id = 'safari-test-play';
-    play.textContent = 'Play preview';
-    play.addEventListener('click', () => {
-      player.muted = true;
-      player.play().catch((error) => { window.previewPlayError = String(error); });
-    }, { once: true });
-    player.before(play);
-  });
   try {
-    await expect.poll(() => read('video', 'videoWidth'), { timeout: 12_000 }).toBe(48);
-    await click('#safari-test-play');
-    await expect.poll(() => read('video', 'currentTime'), { timeout: 12_000 }).toBeGreaterThan(0.05);
+    await supplyFile('input[aria-label="Select attachments"]', 'Briefing.webm', 'video/webm', video.toString('base64'));
+    await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
+    await expect.poll(() => mediaEvents.some(({ event, width, time }) => event === 'timeupdate' && width === 48 && time > 0.05),
+      { timeout: 12_000, message: 'Safari should decode and play the original WebM attachment' }).toBe(true);
   } catch (error) {
-    t.diagnostic(`Safari media events ${mediaEvents.join(' ')}`);
-    const media = await execute(() => {
-      const player = document.querySelector('#attachment-preview video');
-      return { readyState: player.readyState, networkState: player.networkState, width: player.videoWidth,
-        supported: player.canPlayType('video/webm; codecs="vp8"'), code: player.error?.code, message: player.error?.message,
-        playError: window.previewPlayError, status: document.querySelector('#attachment-preview-status').textContent };
-    }).catch((diagnosticError) => ({ diagnosticError: diagnosticError.message }));
-    t.diagnostic(`Safari media diagnostics ${JSON.stringify(media)}`);
+    t.diagnostic(`Safari media events ${JSON.stringify(mediaEvents)}`);
     throw error;
   }
   await click('#attachment-done');
