@@ -104,35 +104,49 @@ function reply(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-async function sendAttachment(response, directory, id) {
+async function openAttachment(directory, id) {
   const { files } = await manifestAt(directory);
   const attachment = files.find((file) => file.id === id);
   if (!attachment) throw new AttachmentRequestError(404, 'This attachment is no longer in the shared document.');
-  let file;
   try {
-    file = await open(fileLocation(directory, attachment.digest));
-    if ((await file.stat()).size !== attachment.size) throw new Error('Corrupted attachment file.');
-    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': attachment.size });
-    await pipeline(file.createReadStream(), response);
+    return { attachment, file: await open(fileLocation(directory, attachment.digest)) };
   } catch (error) {
     if (error.code === 'ENOENT') throw new AttachmentRequestError(404, 'This attachment is no longer available.');
     throw error;
+  }
+}
+
+async function sendAttachment(response, { attachment, file }) {
+  try {
+    if ((await file.stat()).size !== attachment.size) throw new Error('Corrupted attachment file.');
+    response.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': attachment.size });
+    await pipeline(file.createReadStream(), response);
   } finally {
-    await file?.close();
+    await file.close();
   }
 }
 
 export function createAttachmentHandler(storage, authorize) {
-  // Mutations share one queue per room. Network transfers stage independently
-  // so a slow sender cannot hold the manifest lock for everyone else.
-  const writes = new Map();
+  // A manifest read can prevent Windows from replacing the open file. Keep
+  // file lookups and mutations ordered while network transfers run outside.
+  const roomState = new Map();
   const requests = new Map();
   let closing = false;
   let transfers = 0;
 
-  async function update(room, action, instance) {
-    const previous = writes.get(room);
-    const task = (previous ?? Promise.resolve()).catch(() => {}).then(async () => {
+  async function withRoomState(room, action) {
+    const previous = roomState.get(room);
+    const task = (previous ?? Promise.resolve()).catch(() => {}).then(action);
+    roomState.set(room, task);
+    try {
+      return await task;
+    } finally {
+      if (roomState.get(room) === task) roomState.delete(room);
+    }
+  }
+
+  function update(room, action, instance) {
+    return withRoomState(room, async () => {
       const result = await action();
       if (result.modified) {
         try {
@@ -143,12 +157,6 @@ export function createAttachmentHandler(storage, authorize) {
       }
       return result.manifest;
     });
-    writes.set(room, task);
-    try {
-      return await task;
-    } finally {
-      if (writes.get(room) === task) writes.delete(room);
-    }
   }
 
   async function commitUpload(directory, staging, files) {
@@ -239,8 +247,8 @@ export function createAttachmentHandler(storage, authorize) {
       }
       const directory = join(storage, 'attachments', room);
       if (request.method === 'GET') {
-        if (id) await sendAttachment(response, directory, id);
-        else reply(response, 200, await manifestAt(directory));
+        if (id) await sendAttachment(response, await withRoomState(room, () => openAttachment(directory, id)));
+        else reply(response, 200, await withRoomState(room, () => manifestAt(directory)));
       } else if (request.method === 'POST' && !id) {
         const document = instance.documents.get(room);
         if (typeof document?.getMap('quire-room').get('name') !== 'string') {

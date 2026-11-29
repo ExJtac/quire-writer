@@ -237,9 +237,18 @@ test('serializes concurrent attachment changes, deduplicates bytes, and handles 
     const submit = (attachment: Attachment) => request.post(endpoint, {
       headers: { ...headers, 'Content-Type': 'application/octet-stream' }, data: uploadBatch([attachment], [bytes]),
     });
-    const [addedFirst, addedSecond] = await Promise.all([submit(first), submit(second)]);
-    expect(addedFirst.ok()).toBe(true);
-    expect(addedSecond.ok()).toBe(true);
+    const readers = async () => {
+      for (let iteration = 0; iteration < 6; iteration += 1) {
+        const result = await request.get(endpoint, { headers });
+        expect(result.ok(), result.ok() ? undefined : `${result.status()} ${await result.text()}\n${server?.diagnostics()}`).toBe(true);
+        const snapshot: AttachmentManifest = await result.json();
+        expect(snapshot.files).toHaveLength(snapshot.revision);
+      }
+    };
+    const [addedFirst, addedSecond] = await Promise.all([submit(first), submit(second), readers()]);
+    for (const result of [addedFirst, addedSecond]) {
+      expect(result.ok(), result.ok() ? undefined : `${result.status()} ${await result.text()}\n${server.diagnostics()}`).toBe(true);
+    }
     const manifest: AttachmentManifest = await (await request.get(endpoint, { headers })).json();
     expect(manifest.revision).toBe(2);
     expect(new Set(manifest.files.map(({ id }) => id))).toEqual(new Set([first.id, second.id]));
