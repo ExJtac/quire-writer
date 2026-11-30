@@ -192,6 +192,17 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 .attachment-row:hover, .attachment-row[aria-pressed="true"] { border-color: var(--line); background: var(--panel); }
 .attachment-row small { flex: none; color: var(--muted); }
 #attachment-selection h3 { margin: 2px 0 12px; font-size: 14px; overflow-wrap: anywhere; }
+#document-media {
+  position: fixed; inset: auto; margin: 0; width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px); padding: 12px; overflow: auto; color: var(--text);
+  border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 10px 30px #201c2a33;
+}
+.document-media-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+#document-media-title { overflow-wrap: anywhere; }
+#document-media-close { flex-shrink: 0; }
+#document-media-status:empty { display: none; }
+#document-media-player :is(audio, video) { display: block; width: 100%; }
+#document-media-player video { aspect-ratio: 16 / 9; max-height: 42dvh; object-fit: contain; background: #17151b; }
 #attachment-preview :is(img, video) { display: block; max-width: 100%; max-height: 42dvh; margin-inline: auto; object-fit: contain; }
 #attachment-preview video { width: 100%; background: #17151b; }
 #attachment-preview audio { width: 100%; }

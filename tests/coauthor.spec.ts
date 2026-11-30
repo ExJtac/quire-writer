@@ -342,12 +342,22 @@ test('shares attachments live, keeps original bytes, and reconnects after the se
     await (await downloading).saveAs(info.outputPath('received-briefing.txt'));
     expect(await readFile(info.outputPath('received-briefing.txt'))).toEqual(notes);
 
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 4, y: 9 } });
     const owner = await openAttachments(page);
     await panel.getByLabel('Select attachments').setInputFiles({ name: 'Room tour.webm', mimeType: 'video/webm', buffer: clip });
     await expect(panel.getByText('Attachment added.', { exact: true })).toBeVisible();
     await owner.getByRole('button', { name: 'Room tour.webm', exact: true }).click();
     await expect.poll(() => owner.locator('video').evaluate((video) => (video as HTMLVideoElement).videoWidth)).toBe(48);
-    await owner.getByRole('button', { name: 'Done', exact: true }).click();
+    await owner.getByRole('button', { name: 'Insert media link', exact: true }).click();
+    await expect(owner).toBeHidden();
+    await panel.getByRole('button', { name: 'Done', exact: true }).click();
+    const peerMedia = peer.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]');
+    await expect(peerMedia).toHaveText('Play Room tour.webm');
+    await peer.getByLabel('Document mode').selectOption('viewing');
+    await peerMedia.click();
+    await expect.poll(() => peer.locator('#document-media-player video').evaluate((player: HTMLVideoElement) => player.videoWidth)).toBe(48);
+    await peer.getByRole('button', { name: 'Close player', exact: true }).click();
+    await peer.getByLabel('Document mode').selectOption('editing');
 
     const address = new URL(invitation);
     const { endpoint, headers } = roomFilesEndpoint(invitation);
@@ -371,7 +381,6 @@ test('shares attachments live, keeps original bytes, and reconnects after the se
 
     await stopServer(server);
     server = await startServer(storage, Number(address.port));
-    await panel.getByRole('button', { name: 'Done', exact: true }).click();
     await fileAction(peer, 'Shared document…');
     const sharing = peer.getByRole('dialog', { name: 'Share and coauthor' });
     await expect(sharing.getByLabel('Editor invitation')).toBeVisible();

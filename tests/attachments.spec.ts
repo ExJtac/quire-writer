@@ -109,6 +109,112 @@ test('plays an attached video and carries exact file bytes with the DOCX across 
   }
 });
 
+test('plays media from a body link and preserves it when reopening the Word file', async ({ page, browser }, info) => {
+  const clip = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
+  const clipName = 'Walkthrough.webm';
+  const player = page.getByRole('region', { name: 'Document media' });
+  const mediaLink = '.superdoc-page a[href^="https://quire.invalid/attachment/"]';
+  await page.goto('/');
+  await waitForDraft(page);
+
+  const heading = page.locator('.superdoc-page').getByText('Welcome to Quire.', { exact: true }).first();
+  await heading.click({ position: { x: 2, y: 6 } });
+  await page.keyboard.press('Home');
+  const panel = await attachments(page);
+  await panel.getByLabel('Select attachments').setInputFiles({ name: clipName, mimeType: 'video/webm', buffer: clip });
+  await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
+  await panel.getByRole('button', { name: 'Insert media link' }).click();
+  await expect(panel).toBeHidden();
+  const link = page.locator(mediaLink);
+  await expect(link).toHaveText('Play ' + clipName);
+  const href = await link.getAttribute('href');
+  expect(href).toMatch(/^https:\/\/quire\.invalid\/attachment\/[0-9a-f-]+$/);
+  await link.click();
+  await expect(player).toBeVisible();
+  const video = player.locator('video');
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(48);
+  await video.evaluate((element: HTMLVideoElement) => { element.muted = true; void element.play(); });
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.05);
+  await player.getByRole('button', { name: 'Close player' }).click();
+  await expect(player).toBeHidden();
+  await expect(video).toHaveCount(0);
+
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save DOCX', exact: true }).click();
+  const path = info.outputPath('linked-media.docx');
+  await (await downloading).saveAs(path);
+  const zip = await JSZip.loadAsync(await readFile(path));
+  const body = await zip.file('word/document.xml')!.async('string');
+  const firstParagraph = body.match(/<w:p(?:>|\s)[\s\S]*?<\/w:p>/)?.[0];
+  expect(firstParagraph).toContain('Welcome to Quire.');
+  expect(firstParagraph).toContain('Play ' + clipName);
+  expect(firstParagraph).toContain('<w:hyperlink');
+  const relations = await zip.file('word/_rels/document.xml.rels')!.async('string');
+  expect(relations).toContain('Target="' + href + '"');
+  const embedded = zip.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  expect(embedded).toHaveLength(1);
+  expect(await embedded[0].async('nodebuffer')).toEqual(clip);
+
+  const receiver = await browser.newContext();
+  try {
+    const received = await receiver.newPage();
+    await received.goto(page.url());
+    await waitForDraft(received);
+    await received.locator('#file-input').setInputFiles(path);
+    await expect(received.getByRole('textbox', { name: 'Document name' })).toHaveValue('linked-media');
+    await received.getByLabel('Document mode').selectOption('viewing');
+    await received.locator(mediaLink).press('Enter');
+    const restored = received.getByRole('region', { name: 'Document media' });
+    await expect.poll(() => restored.locator('video').evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(48);
+    await received.keyboard.press('Escape');
+    await expect(restored).toBeHidden();
+
+    await received.getByLabel('Document mode').selectOption('editing');
+    const receivedAttachments = await attachments(received);
+    await receivedAttachments.getByRole('button', { name: 'Remove attachment' }).click();
+    await expect(receivedAttachments.locator('#attachment-status')).toHaveText('Attachment removed.');
+    await receivedAttachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await received.locator(mediaLink).click();
+    await expect(restored.getByRole('status')).toHaveText('The media attachment is unavailable in this document.');
+    expect(receiver.pages()).toHaveLength(1);
+  } finally {
+    await receiver.close();
+  }
+});
+
+test('plays a WAV attachment from its document link', async ({ page }) => {
+  // One second of generated PCM silence avoids an external audio fixture.
+  const sampleRate = 8_000;
+  const wav = Buffer.alloc(44 + sampleRate, 128);
+  wav.write('RIFF', 0);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate, 28);
+  wav.writeUInt16LE(1, 32);
+  wav.writeUInt16LE(8, 34);
+  wav.write('data', 36);
+  wav.writeUInt32LE(sampleRate, 40);
+
+  await page.goto('/');
+  await waitForDraft(page);
+  const heading = page.locator('.superdoc-page').getByText('Welcome to Quire.', { exact: true }).first();
+  await heading.click({ position: { x: 2, y: 6 } });
+  await page.keyboard.press('Home');
+  const panel = await attachments(page);
+  await panel.getByLabel('Select attachments').setInputFiles({ name: 'Audio.wav', mimeType: 'audio/wav', buffer: wav });
+  await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
+  await panel.getByRole('button', { name: 'Insert media link' }).click();
+  await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').click();
+  const audio = page.getByRole('region', { name: 'Document media' }).locator('audio');
+  await expect.poll(() => audio.evaluate((element) => element.duration)).toBe(1);
+  await audio.evaluate((element) => { element.muted = true; void element.play(); });
+  await expect.poll(() => audio.evaluate((element) => element.currentTime)).toBeGreaterThan(0.05);
+});
+
 test('retains duplicate content across saved versions and removes the active reference', async ({ page }, info) => {
   await page.goto('/');
   await waitForDraft(page);

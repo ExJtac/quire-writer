@@ -187,6 +187,7 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   const page = '.document-editor:not(.staging) .superdoc-page';
   await expect.poll(() => read(page)).toContain('Milestones');
 
+  await click(`${page} .superdoc-fragment`);
   await click('.quick-menu summary');
   await click('[data-action="attachments"]');
   await execute(() => {
@@ -200,12 +201,14 @@ test(scenario, { timeout: 120_000 }, async (t) => {
     }
     for (const event of ['loadstart', 'loadedmetadata', 'playing', 'timeupdate', 'error']) {
       document.addEventListener(event, ({ target }) => {
-        if (!(target instanceof HTMLVideoElement) || !target.closest('#attachment-preview')) return;
-        report({ event, width: target.videoWidth, time: target.currentTime, code: target.error?.code, message: target.error?.message });
+        if (!(target instanceof HTMLVideoElement)) return;
+        const surface = target.closest('#attachment-preview, #document-media-player')?.id;
+        if (!surface) return;
+        report({ event, surface, width: target.videoWidth, time: target.currentTime, code: target.error?.code, message: target.error?.message });
       }, true);
     }
     document.addEventListener('click', (event) => {
-      const video = event.target.closest('#attachment-preview video');
+      const video = event.target.closest('#attachment-preview video, #document-media-player video');
       if (!video || !event.isTrusted) return;
       event.preventDefault();
       report({ event: 'play-click', activated: navigator.userActivation?.isActive });
@@ -221,13 +224,23 @@ test(scenario, { timeout: 120_000 }, async (t) => {
     await expect.poll(() => mediaEvents.some(({ event, width, time }) => event === 'timeupdate' && width === 48 && time > 0.05),
       { timeout: 12_000, message: 'Safari should decode and play the original WebM attachment' }).toBe(true);
     await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
+    await click('#attachment-insert-media');
+    const link = `${page} a[href^="https://quire.invalid/attachment/"]`;
+    await expect.poll(() => read(link)).toBe('Play Briefing.webm');
+    await click(link);
+    await expect.poll(() => read('#document-media-player video', 'videoWidth'),
+      { timeout: 12_000, message: 'Safari should load the linked video in the document' }).toBe(48);
+    await click('#document-media-player video');
+    await expect.poll(() => mediaEvents.some(({ event, surface, width, time }) =>
+      event === 'timeupdate' && surface === 'document-media-player' && width === 48 && time > 0.05),
+      { timeout: 12_000, message: 'Safari should play the WebM from its document link' }).toBe(true);
+    await click('#document-media-close');
   } catch (error) {
     t.diagnostic(`Safari media events ${JSON.stringify(mediaEvents)}`);
     throw error;
   }
-  await click('#attachment-done');
 
-  await click(`${page} .superdoc-fragment`);
+  await click(`${page} .superdoc-fragment:not(:has(a[href^="https://quire.invalid/attachment/"]))`);
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
   await supplyFile('#merge-source', 'recipients.csv', 'text/csv', Buffer.from('First name,City,SKU,Postal\nAda,London,490123456789,1540031A2-3').toString('base64'));

@@ -178,6 +178,27 @@ export function prepareMergeField(engine: SuperDoc, insertion: MergeInsertion): 
   };
 }
 
+export function prepareMediaLink(engine: SuperDoc): (href: string, label: string) => void {
+  const presentation = presentationFor(engine);
+  const editor = presentation?.getActiveEditor();
+  const original = editor?.state.doc;
+  const selection = editor?.doc.selection.current();
+  return (href, label) => {
+    if (!editor?.isEditable || !selection?.empty || !selection.target ||
+        (selection.target.story && selection.target.story.storyType !== 'body')) {
+      throw new Error('Place the cursor in the document body before inserting a media link.');
+    }
+    if (editor.state.doc !== original) throw new Error('The document changed. Reopen Attachments at the new insertion point.');
+    const [point] = selection.target.segments;
+    const result = editor.doc.hyperlinks.insert({
+      target: { kind: 'text', ...point },
+      text: label,
+      link: { destination: { href }, tooltip: 'Play the document attachment in Quire Writer' },
+    });
+    if (!result.success) throw new Error(result.failure.message);
+  };
+}
+
 export function prepareVbaEdits(engine: SuperDoc): (edits: VbaEdit[]) => void {
   const presentation = presentationFor(engine);
   const editor = presentation?.getActiveEditor();

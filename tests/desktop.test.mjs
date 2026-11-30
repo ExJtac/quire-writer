@@ -190,6 +190,7 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     assert.match(envelopeBody, /Records desk<\/w:t><w:br\/><w:t[^>]*>700 Market Street/);
 
     await merge.getByRole('button', { name: 'Done', exact: true }).click();
+    await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 4, y: 8 } });
     await page.locator('.quick-menu summary').click();
     await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
     const clip = Buffer.from(await readFile(new URL('./fixtures/test-video.webm.base64', import.meta.url), 'utf8'), 'base64');
@@ -200,7 +201,14 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     await video.evaluate((player) => { player.muted = true; void player.play(); });
     await expect.poll(() => video.evaluate((player) => player.currentTime)).toBeGreaterThan(0.05);
 
-    await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await attachments.getByRole('button', { name: 'Insert media link', exact: true }).click();
+    await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').click();
+    const inlineVideo = page.locator('#document-media-player video');
+    await expect.poll(() => inlineVideo.evaluate((player) => player.videoWidth)).toBe(48);
+    await inlineVideo.evaluate((player) => { player.muted = true; void player.play(); });
+    await expect.poll(() => inlineVideo.evaluate((player) => player.currentTime)).toBeGreaterThan(0.05);
+    await page.getByRole('button', { name: 'Close player', exact: true }).click();
+    await expect(inlineVideo).toHaveCount(0);
     await page.locator('#file-menu summary').click();
     await page.getByRole('button', { name: 'Templates…', exact: true }).click();
     await page.getByRole('dialog', { name: 'Templates' }).getByRole('button', { name: 'Decision memo', exact: true }).click();

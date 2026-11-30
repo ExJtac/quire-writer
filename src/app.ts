@@ -10,7 +10,8 @@ import {
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
 import { invitationLabels } from './collaboration-invitations';
-import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, prepareVbaEdits, selectedDocumentText, type DocumentMode,
+import { bindDocumentMedia, documentMediaId, documentMediaLink, documentMediaMarkup } from './document-media';
+import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMediaLink, prepareMergeField, prepareVbaEdits, selectedDocumentText, type DocumentMode,
   type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
@@ -201,6 +202,7 @@ app.innerHTML = `
   ${pageLayoutMarkup}
   ${mailMergeMarkup}
   ${attachmentMarkup}
+  ${documentMediaMarkup}
   ${templateMarkup}
   ${vbaMarkup}
   ${reviewMarkup}
@@ -243,6 +245,7 @@ const mailMergeDialog = element<HTMLDialogElement>('mail-merge-dialog');
 const mailMerge = bindMailMerge(mailMergeDialog);
 const attachmentDialog = element<HTMLDialogElement>('attachment-dialog');
 const attachmentControls = bindAttachments(attachmentDialog);
+const documentMedia = bindDocumentMedia(element('document-media'));
 const vbaDialog = element<HTMLDialogElement>('vba-dialog');
 const openVbaInspector = bindVbaInspector(vbaDialog, (name, file) => saveFile(name, file, 'attachment'));
 const openReview = bindReview(element<HTMLDialogElement>('shared-review'));
@@ -490,6 +493,7 @@ async function openDocument(
     attachmentBytes, attachmentReads: new Map(),
     changes: draft.revision === 0 ? 1 : 0, saved: 0, edits: joined ? 1 : 0, serializedEdits: 0,
   };
+  documentMedia.close();
   current = session;
   const opened = session;
   session.room?.attachments.subscribe(() => synchronizeSharedAttachments(opened));
@@ -686,8 +690,14 @@ function renderAttachmentCount(session: Session): void {
 function openAttachments(session: Session): void {
   const items = () => documentAttachments(session);
   const shared = session.room?.attachments;
+  const insertLink = modeInput.value === 'editing' && !session.room?.readOnly ? prepareMediaLink(session.view.engine) : undefined;
   attachmentControls.open({
     items,
+    insertMedia: insertLink && ((attachment) => {
+      if (current !== session || modeInput.value !== 'editing') throw new Error('Open the document in Editing mode.');
+      insertLink(documentMediaLink(attachment), 'Play ' + attachment.name);
+      tell('Media link inserted.');
+    }),
     editable: () => modeInput.value !== 'viewing' && (!shared || shared.editable),
     shared: shared && {
       ready: () => shared.available, notice: () => shared.notice, canRetry: () => shared.canRetry,
@@ -1127,6 +1137,45 @@ app.querySelector('.quick-menu')!.addEventListener('mousedown', (event) => {
       (current && (documentCaretHasFocus(current.view.engine) ||
         selectedDocumentText(current.view, maxReviewQuote))))) mouse.preventDefault();
 });
+function mediaLinkFrom(event: Event) {
+  const session = current;
+  const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+  if (!session || !link || !session.view.canvas.contains(link)) return;
+  const href = link.getAttribute('href') ?? '';
+  const id = documentMediaId(href);
+  if (id) return { session, link, href, id };
+}
+
+function activateMediaLink(event: MouseEvent): void {
+  const source = mediaLinkFrom(event);
+  if (!source) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const { session, link, href, id } = source;
+  // Screen readers may activate the link in the semantic editing surface.
+  const displayed = link.closest('.superdoc-page') ? link
+    : session.view.canvas.querySelector<HTMLAnchorElement>(`.superdoc-page a[href="${href}"]`);
+  if (!displayed) return;
+  if (displayed !== link) displayed.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  void documentMedia.open(displayed, async () => {
+    const shared = session.room?.attachments;
+    if (shared && !shared.available) await shared.refresh();
+    return documentAttachments(session).find((attachment) => attachment.id === id);
+  }, (attachment) => getAttachmentBytes(session, attachment));
+}
+
+// The presentation editor handles ordinary links on pointerdown and redirects
+// link focus to its semantic editor. A document media link is a player control.
+for (const type of ['pointerdown', 'focusin']) {
+  editorHost.addEventListener(type, (event) => {
+    if (mediaLinkFrom(event)) event.stopPropagation();
+  }, { capture: true });
+}
+editorHost.addEventListener('click', activateMediaLink, { capture: true });
+editorHost.addEventListener('auxclick', (event) => {
+  if (event.button === 1) activateMediaLink(event);
+}, { capture: true });
+
 app.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action], button[data-draft]');
   if (!target) return;
