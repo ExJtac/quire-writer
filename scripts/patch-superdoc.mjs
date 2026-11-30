@@ -58,6 +58,16 @@ for (const name of ['SuperConverter-GIBkiQqP.es.js', 'SuperConverter-BzNbDCL-.cj
     patched = patched.replace(original, replacement);
   }
 
+  // A Word package can omit the main relationships part when it has no linked
+  // parts. A collaborative join exports its first local snapshot from that package.
+  const exportHeaders = '\t\tconst headFootRels = this.#exportProcessHeadersFooters({ isFinalDoc });';
+  const ensureRelationships = '\t\tensureDocumentRelationshipsRoot(this.convertedXml);\n' + exportHeaders;
+  if (!patched.includes(ensureRelationships)) {
+    assert(patched.includes('function ensureDocumentRelationshipsRoot(convertedXml)'), `Relationships helper changed in ${name}.`);
+    assert.equal(patched.split(exportHeaders).length, 2, `Relationships export changed in ${name}.`);
+    patched = patched.replace(exportHeaders, ensureRelationships);
+  }
+
   // The existing complex-field serializer keeps the instruction and its cache.
   // Register merge fields for both simple and complex imports and keep their
   // cached label visible without running the layout engine's sequence counter.
@@ -219,6 +229,18 @@ for (const [name, prefix] of [
   for (const [before, after] of sectionEdits) {
     if (patched.includes(after)) continue;
     assert.equal(patched.split(before).length, 2, `Section break dispatcher changed in ${name}.`);
+    patched = patched.replace(before, after);
+  }
+  // A style-free Word package uses application defaults. Keep its styles part
+  // optional when the editor assembles the ZIP, as it does for numbering.
+  const stylesEdits = [
+    ['const styles = this.converter.schemaToXml(this.converter.convertedXml["word/styles.xml"].elements[0]);',
+      'const stylesRoot = this.converter.convertedXml["word/styles.xml"]?.elements?.[0];\n\t\t\tconst styles = stylesRoot ? this.converter.schemaToXml(stylesRoot) : null;'],
+    ['"word/styles.xml": String(styles),', '...styles ? { "word/styles.xml": String(styles) } : {},'],
+  ];
+  for (const [before, after] of stylesEdits) {
+    if (patched.includes(after)) continue;
+    assert.equal(patched.split(before).length, 2, `Optional styles export changed in ${name}.`);
     patched = patched.replace(before, after);
   }
   // Use a native break in the editing DOM so WebKit can type after it.

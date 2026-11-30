@@ -120,6 +120,15 @@ test('view-only invitations enforce document and attachment permissions and surv
     server = await startServer(storage);
     await page.goto('/');
     await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+    // A main document with no linked parts has no document-level relationships part.
+    const minimal = new JSZip();
+    minimal.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+    minimal.file('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+    minimal.file('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>A minimal shared document.</w:t></w:r></w:p></w:body></w:document>');
+    await page.locator('#file-input').setInputFiles({ name: 'Minimal shared document.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      buffer: await minimal.generateAsync({ type: 'nodebuffer' }) });
+    await expect(document(page)).toContainText('A minimal shared document.');
     const panel = await openAttachments(page);
     await panel.getByLabel('Select attachments').setInputFiles({ name: 'Brief.txt', mimeType: 'text/plain', buffer: original });
     await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
@@ -148,6 +157,7 @@ test('view-only invitations enforce document and attachment permissions and surv
     viewer = await browser.newPage({ baseURL });
     await viewer.goto('/');
     await joinRoom(viewer, view.href, 'viewer');
+    await expect(document(viewer)).toContainText('A minimal shared document.');
     await expect(viewer.getByRole('combobox', { name: 'Document mode' })).toHaveValue('viewing');
     await expect(viewer.getByRole('combobox', { name: 'Document mode' })).toBeDisabled();
     const viewPanel = await openAttachments(viewer);
@@ -190,7 +200,7 @@ test('view-only invitations enforce document and attachment permissions and surv
     view.port = new URL(server.address).port;
     await joinRoom(viewer, view.href, 'viewer');
     await expect(document(viewer)).toContainText('Live revision.');
-    await expect(viewer.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+    await expect(viewer.getByRole('textbox', { name: 'Document name' })).toHaveValue('Minimal shared document');
   } finally {
     await viewer?.close().catch(() => {});
     await stopServer(server);
