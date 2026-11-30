@@ -230,7 +230,7 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click(`${page} .superdoc-fragment`);
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
-  await supplyFile('#merge-source', 'recipients.csv', 'text/csv', Buffer.from('First name,City\nAda,London').toString('base64'));
+  await supplyFile('#merge-source', 'recipients.csv', 'text/csv', Buffer.from('First name,City,SKU\nAda,London,490123456789').toString('base64'));
   await expect.poll(() => read('#merge-preview')).toContain('Ada');
   await click('#merge-insert');
   await expect.poll(() => read(page)).toContain('«First name»');
@@ -305,11 +305,22 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await expect.poll(() => read(page)).toContain('«Barcode: First name»');
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
+  await execute(() => {
+    document.querySelector('#merge-barcode').open = true;
+    document.querySelector('#barcode-column').value = 'SKU';
+    document.querySelector('#barcode-type').value = 'EAN13';
+  });
+  await click('#barcode-insert');
+  await expect.poll(() => read(page)).toContain('«Barcode: SKU»');
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
+  await execute(() => { window.savedWordCopy = undefined; });
   await click('#merge-one');
   const barcodeDocument = await wordDownload('Project brief - 1.docx');
   const barcodeXml = await barcodeDocument.file('word/document.xml').async('string');
   assert.match(barcodeXml, /DISPLAYBARCODE "Ada" QR/);
-  assert.equal(barcodeDocument.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 1);
+  assert.match(barcodeXml, /DISPLAYBARCODE "490123456789" EAN13/);
+  assert.equal(barcodeDocument.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 2);
   await click('#merge-close');
 
   await click(`${page} .superdoc-fragment`);

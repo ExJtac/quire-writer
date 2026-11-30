@@ -328,6 +328,10 @@ test('desktop merges an Excel named range into recipient, directory, and barcode
     await merge.getByRole('button', { name: 'Insert barcode field', exact: true }).click();
     await expect(merge).not.toBeVisible();
     await openMerge();
+    await merge.getByRole('combobox', { name: 'Barcode type', exact: true }).selectOption('NW7');
+    await merge.getByRole('button', { name: 'Insert barcode field', exact: true }).click();
+    await expect(merge).not.toBeVisible();
+    await openMerge();
     const barcodePath = join(temp, 'Barcode.docx');
     await application.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ filePath, canceled: false });
@@ -335,8 +339,10 @@ test('desktop merges an Excel named range into recipient, directory, and barcode
     await merge.getByRole('button', { name: 'Save recipient DOCX', exact: true }).click();
     await expect(merge.getByRole('status')).toHaveText('Recipient document exported.');
     const barcode = await JSZip.loadAsync(await readFile(barcodePath));
-    assert.match(await barcode.file('word/document.xml').async('string'), /DISPLAYBARCODE "04875" QR/);
-    assert.equal(barcode.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 1);
+    const barcodeXml = await barcode.file('word/document.xml').async('string');
+    assert.match(barcodeXml, /DISPLAYBARCODE "04875" QR/);
+    assert.match(barcodeXml, /DISPLAYBARCODE "04875" NW7 \\d/);
+    assert.equal(barcode.file(/^word\/media\/quire-barcode-[^/]+\.png$/).length, 2);
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

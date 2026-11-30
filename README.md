@@ -59,7 +59,7 @@ In the same dialog, open **Conditional text** to create a Word `IF` field. Choos
 
 Open **Directory merge** to repeat a document body into one DOCX for a catalog, roster, or directory. Leave the range blank for all filtered and sorted recipients, or enter the first and last recipient numbers. A single body table can collect every entry as rows below its heading, and running headers and footers use the first included recipient. Use a single section and keep notes and comments outside the repeating body. **Save directory template** creates a reusable Word DOTX with native catalog settings. [Word directory merge](https://support.microsoft.com/en-us/word/create-a-directory-of-names-addresses-and-other-information)
 
-Open **Barcodes** to insert a native `MERGEBARCODE` field for a recipient column. Quire supports QR Code, Code 128, and Code 39. A merged DOCX contains a Word `DISPLAYBARCODE` field and an embedded barcode image. Keep identifiers such as tickets and stock codes in text columns to preserve leading zeros. [Word barcode fields](https://support.microsoft.com/en-us/word/field-codes-mergebarcode)
+Open **Barcodes** to insert a native `MERGEBARCODE` field for a recipient column. Choose QR Code, Code 128, Code 39, UPC-A, UPC-E, EAN-8, EAN-13, JAN-8, JAN-13, ITF-14, CASE, NW-7, or Japan Post. A merged DOCX contains a Word `DISPLAYBARCODE` field and an embedded barcode image. Keep identifiers such as tickets and stock codes in text columns to preserve leading zeros. Imported templates can use `\x` to repair a supplied check digit for UPC, EAN, JAN, and ITF-14. [Word barcode fields](https://support.microsoft.com/en-us/word/field-codes-mergebarcode)
 
 ### Email delivery
 

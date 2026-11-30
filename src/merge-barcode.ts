@@ -4,8 +4,15 @@ import { quoteFieldText, tokenizeInstruction, type RawInstruction } from './merg
 import { parsePart, readRelationships, appendRelationships, ensureDefaultContentType, relationshipPath, setContentType, writeXml } from './package-xml';
 import { invalidXmlText, validMergeColumn } from './recipient-data';
 
-export const barcodeTypes = { QR: 'QR code', CODE128: 'Code 128', CODE39: 'Code 39' } as const;
+export const barcodeTypes = {
+  QR: 'QR code', CODE128: 'Code 128', CODE39: 'Code 39', UPCA: 'UPC-A', UPCE: 'UPC-E',
+  EAN13: 'EAN-13', EAN8: 'EAN-8', JAN13: 'JAN-13', JAN8: 'JAN-8', ITF14: 'ITF-14',
+  CASE: 'CASE (ITF-14)', NW7: 'NW-7 (Codabar)', JPPOST: 'Japan Post',
+} as const;
 export type BarcodeType = keyof typeof barcodeTypes;
+export const barcodeCheckDigitLengths: Partial<Record<BarcodeType, number>> = {
+  UPCA: 12, UPCE: 8, EAN13: 13, EAN8: 8, JAN13: 13, JAN8: 8, ITF14: 14, CASE: 14,
+};
 type BarcodeOptions = {
   height?: number;
   scale?: number;
@@ -15,6 +22,7 @@ type BarcodeOptions = {
   background?: string;
   showText?: boolean;
   startStop?: boolean;
+  fixCheckDigit?: boolean;
 };
 export type BarcodeField = { kind: 'MERGEBARCODE'; column: string; code: BarcodeType; options: BarcodeOptions; switches: string };
 export type BarcodeValue = { field: BarcodeField; data: string; recipient: number };
@@ -22,7 +30,8 @@ export type BarcodeInsertion = { kind: 'MERGEBARCODE'; column: string; code: Bar
 
 export function barcodeInstruction(field: BarcodeInsertion): string {
   if (!validMergeColumn(field.column) || !Object.hasOwn(barcodeTypes, field.code)) throw new Error('Choose a barcode type and recipient column.');
-  return 'MERGEBARCODE ' + quoteFieldText(field.column) + ' ' + field.code + (field.showText ? ' \\t' : '');
+  return 'MERGEBARCODE ' + quoteFieldText(field.column) + ' ' + field.code +
+    (field.code === 'NW7' ? ' \\d' : '') + (field.showText ? ' \\t' : '');
 }
 
 export function parseBarcode(raw: RawInstruction): BarcodeField {
@@ -32,7 +41,7 @@ export function parseBarcode(raw: RawInstruction): BarcodeField {
   const name = column?.parts.join('') ?? '';
   const type = kind?.parts.join('').toUpperCase() ?? '';
   if (keyword?.quoted || !validMergeColumn(name)) throw invalid();
-  if (!Object.hasOwn(barcodeTypes, type)) throw new Error('Quire can merge QR Code, Code 128, and Code 39 barcodes.');
+  if (!Object.hasOwn(barcodeTypes, type)) throw new Error('The template contains an unknown MERGEBARCODE type.');
   const code = type as BarcodeType;
   const options: BarcodeOptions = {};
   const switches: string[] = [];
@@ -51,9 +60,10 @@ export function parseBarcode(raw: RawInstruction): BarcodeField {
     const option = token.parts.join('').toLowerCase();
     if (token.quoted || seen.has(option)) throw invalid();
     seen.add(option);
-    if (option === '\\t' || option === '\\d') {
+    if (option === '\\t' || option === '\\d' || option === '\\x') {
       if (option === '\\t') options.showText = true;
-      else if (code === 'CODE39') options.startStop = true;
+      else if (option === '\\d' && (code === 'CODE39' || code === 'NW7')) options.startStop = true;
+      else if (option === '\\x' && barcodeCheckDigitLengths[code]) options.fixCheckDigit = true;
       else throw invalid();
       switches.push(option);
       continue;

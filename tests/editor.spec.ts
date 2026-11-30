@@ -1082,6 +1082,56 @@ test('merges imported Code 39 and Code 128 fields into a directory and identifie
   expect(new Set(ids).size).toBe(4);
 });
 
+test('authors and merges retail, shipping, and postal Word barcode fields', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Shipping labels');
+  const columns = ['Codabar', 'Retail', 'Compressed', 'Article', 'Repair', 'Short', 'Package', 'Postal'];
+  const first = ['0102-7', '03600029145', '123456', '4006381333931', '4006381333932', '9638507', '1001234500001', '1540031A2-3'];
+  const broken = first.with(3, '4006381333932');
+  const source = { name: 'labels.csv', mimeType: 'text/csv',
+    buffer: Buffer.from([columns, first, broken].map((values) => values.join(',')).join('\n')) };
+  let merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(source);
+  await merge.getByText('Barcodes', { exact: true }).click();
+  await merge.getByLabel('Barcode type').selectOption('NW7');
+  await merge.getByRole('button', { name: 'Insert barcode field' }).click();
+  await expect(editable(page)).toContainText('«Barcode: Codabar»');
+
+  const template = await captureDocx(page, info, 'retail-barcode-template.docx');
+  const bodyPath = 'word/document.xml';
+  const original = await template.file(bodyPath)!.async('string');
+  expect(original).toContain('MERGEBARCODE &quot;Codabar&quot; NW7 \\d');
+  const fields = [
+    ['Retail', 'UPCA'], ['Compressed', 'UPCE'], ['Article', 'EAN13'], ['Repair', 'EAN13 \\x'],
+    ['Short', 'EAN8'], ['Article', 'JAN13'], ['Short', 'JAN8'], ['Package', 'ITF14'],
+    ['Package', 'CASE'], ['Postal', 'JPPOST'],
+  ];
+  const paragraphs = fields.map(([column, type]) => `<w:p><w:fldSimple w:instr="MERGEBARCODE ${column} ${type}"><w:r><w:t>Barcode</w:t></w:r></w:fldSimple></w:p>`).join('');
+  template.file(bodyPath, original.replace(/<w:sectPr\b/, paragraphs + '$&'));
+  await openFile(page, 'Shipping template.docx', await template.generateAsync({ type: 'nodebuffer' }));
+  merge = await openMailMerge(page);
+  await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles(source);
+  await merge.getByText('Directory merge', { exact: true }).click();
+  await merge.getByRole('button', { name: 'Save directory DOCX' }).click();
+  await expect(merge.getByRole('status')).toContainText('Recipient 2 needs a valid EAN-13 value in “Article”.');
+  await merge.getByLabel('Last recipient', { exact: true }).fill('1');
+  const download = page.waitForEvent('download');
+  await merge.getByRole('button', { name: 'Save directory DOCX' }).click();
+  const path = info.outputPath('retail-shipping-barcodes.docx');
+  await (await download).saveAs(path);
+  const result = await JSZip.loadAsync(await readFile(path));
+  const body = await result.file(bodyPath)!.async('string');
+  expect(body).toContain('DISPLAYBARCODE "0102-7" NW7 \\d');
+  for (const [column, type] of fields) expect(body).toContain(`DISPLAYBARCODE "${first[columns.indexOf(column)]}" ${type}`);
+  const encoded = await Promise.all(result.file(/^word\/media\/quire-barcode-[^/]+\.png$/).map((image) => image.async('nodebuffer')));
+  expect(encoded).toHaveLength(11);
+  for (const image of encoded) expect(image.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  expect(encoded[3]).toEqual(encoded[4]); // A supplied incorrect EAN-13 check digit is repaired.
+  expect(encoded[3]).toEqual(encoded[6]); // JAN-13 is the same symbol as EAN-13.
+  expect(encoded[5]).toEqual(encoded[7]);
+  expect(encoded[8]).toEqual(encoded[9]);
+});
+
 test('authors a Word directory template and merges a sorted recipient range into one document', async ({ page }, info) => {
   await openWorkspace(page);
   await blankDocument(page, 'Community directory');

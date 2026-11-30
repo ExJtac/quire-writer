@@ -1,7 +1,11 @@
-import { code128, code39, qrcode } from '@bwip-js/browser';
-import { barcodeTypes, type BarcodeValue } from './merge-barcode';
+import { code128, code39, ean13, ean8, itf14, japanpost, qrcode, rationalizedCodabar, upca, upce } from '@bwip-js/browser';
+import { barcodeCheckDigitLengths, barcodeTypes, type BarcodeValue } from './merge-barcode';
 
-const encoders = { QR: qrcode, CODE128: code128, CODE39: code39 };
+const encoders = {
+  QR: qrcode, CODE128: code128, CODE39: code39, UPCA: upca, UPCE: upce,
+  EAN13: ean13, EAN8: ean8, JAN13: ean13, JAN8: ean8, ITF14: itf14,
+  CASE: itf14, NW7: rationalizedCodabar, JPPOST: japanpost,
+};
 const pixelToEmu = 914400 / 300;
 
 export async function renderBarcode({ field, data, recipient }: BarcodeValue) {
@@ -11,13 +15,23 @@ export async function renderBarcode({ field, data, recipient }: BarcodeValue) {
   let canvas = document.createElement('canvas');
   const invalid = () => new Error(`Recipient ${recipient} needs a valid ${barcodeTypes[code]} value in “${column}”.`);
   if (data.length > (isQr ? 2953 : 120)) throw invalid();
+  let text = data;
+  if (options.fixCheckDigit && text.length === barcodeCheckDigitLengths[code] && /^\d+$/.test(text)) {
+    // The encoder computes the check digit from the same payload as Word.
+    text = text.slice(0, -1);
+  }
+  if (code === 'UPCE' && /^\d{6}$/.test(text)) text = '0' + text;
+  if (code === 'NW7' && options.startStop && /^[\d$+./:\-]+$/.test(text)) text = 'A' + text + 'A';
+  const height = options.height ?? (code === 'CODE39' || code === 'CODE128' ? 510 : undefined);
   try {
     const settings = {
-      bcid: '', text: data, scale: dotScale, padding: isQr ? 4 : 12,
+      bcid: '', text, scale: dotScale, padding: isQr ? 4 : 12,
       backgroundcolor: options.background ?? 'ffffff', barcolor: options.foreground ?? '000000',
       textcolor: options.foreground ?? '000000', eclevel: options.correction ?? 'M',
-      ...(!isQr && { height: (options.height ?? 510) * 25.4 / 1440,
-        includetext: options.showText, includestartstop: options.startStop }),
+      ...(height !== undefined && !isQr ? { height: height * 25.4 / 1440 } : {}),
+      ...(!isQr && { includetext: options.showText }),
+      ...(code === 'CODE39' && { includestartstop: options.startStop }),
+      ...(code === 'NW7' && { altstartstop: /^[ENT*].*[ENT*]$/.test(text) }),
     };
     encoders[code](canvas, settings);
   } catch {
