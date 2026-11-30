@@ -362,16 +362,25 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click('#vba-apply');
   await expect.poll(() => read('#vba-status')).toBe('VBA source applied to this draft. Stored signatures were removed.');
   await click('#vba-add');
-  await execute(() => { document.querySelector('#vba-new-name').value = 'SafariTools'; });
+  await execute(() => {
+    document.querySelector('#vba-new-name').value = 'SafariTools';
+    document.querySelector('#vba-source-edit').value = 'Option Explicit\nSub Stamp()\n ActiveDocument.Content.InsertAfter " Safari macro stamp."\nEnd Sub';
+  });
   await click('#vba-apply');
   await expect.poll(() => read('#vba-status')).toBe('VBA module added to this draft.');
   await expect.poll(() => read('#vba-source')).toContain('Attribute VB_Name = "SafariTools"');
+  await click('#vba-compile');
+  await click('#vba-run');
+  await expect.poll(() => read('#vba-preview')).toContain('Safari macro stamp.');
+  await click('#vba-commit');
+  await expect.poll(() => read('#vba-status')).toBe('Macro changes applied to the document.');
   await click('#vba-done');
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
   await click('#file-menu summary');
   await click('[data-action="save-macro"]');
   const exported = await wordDownload('Macro review.docm');
   assert.doesNotMatch(await exported.file(fixture.relationships).async('string'), /vbaProjectSignature/);
+  assert.match(await exported.file('word/document.xml').async('string'), /Safari macro stamp\./);
   await supplyFile('#file-input', 'Reopened macro.docm', macroDocumentMime, await exported.generateAsync({ type: 'base64' }));
   await expect.poll(() => read('#doc-name', 'value')).toBe('Reopened macro');
   await click('#file-menu summary');

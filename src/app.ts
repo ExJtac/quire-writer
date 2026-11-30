@@ -9,7 +9,7 @@ import {
   styledDocument, wordFormats, type LegacyWordFormat, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
-import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, type DocumentMode,
+import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, prepareVbaEdits, type DocumentMode,
   type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
@@ -922,14 +922,21 @@ function onAction(action: string, button?: HTMLButtonElement): void {
     case 'inspect-vba': {
       const session = current;
       if (!session) break;
-      void openVbaInspector(session.macros, modeInput.value === 'editing' ? (expected, updated) => {
+      const editing = modeInput.value === 'editing';
+      const applyEdits = editing ? prepareVbaEdits(session.view.engine) : undefined;
+      void openVbaInspector(session.macros, editing ? (expected, updated) => {
         if (current !== session || session.macros !== expected || modeInput.value !== 'editing' || busy) {
           throw new Error('Return to Editing in the original draft to apply VBA changes.');
         }
         session.macros = updated;
         renderVbaActions(session);
         change(session, false);
-      } : undefined);
+      } : undefined, applyEdits && ((edits) => {
+        if (current !== session || modeInput.value !== 'editing' || busy) {
+          throw new Error('Return to Editing in the original draft to apply macro changes.');
+        }
+        applyEdits(edits);
+      }));
       break;
     }
     case 'duplicate':

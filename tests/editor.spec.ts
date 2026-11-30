@@ -6,6 +6,7 @@ import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import JSZip from 'jszip';
 import { CFB, utils as excel, write as writeWorkbook } from 'xlsx';
 import { decompressVba } from '../src/vba-compression';
+import { compileVba, previewVba } from '../src/vba-runtime';
 import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project';
 import { startEmailFixture } from './fixtures/email-server';
@@ -1839,6 +1840,83 @@ test('evaluates Word numeric and date picture switches in an imported template',
   const xml = await result.file('word/document.xml')!.async('string');
   expect(xml).toContain('$12,345,678,901,234,567.90');
   expect(xml).toContain('February 27, 2026');
+});
+
+test('compiles and previews a VBA module and applies its output as one document edit', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'Macro output');
+  await page.keyboard.insertText('Replace me');
+  for (let index = 0; index < 'Replace me'.length; index++) await page.keyboard.press('Shift+ArrowLeft');
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Create VBA project…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'VBA project' });
+  await dialog.getByRole('button', { name: 'Add standard module' }).click();
+  await dialog.getByLabel('New module name').fill('Reports');
+  await dialog.getByLabel('Edit module source').fill([
+    'Option Explicit',
+    'Public Sub Report()',
+    '    Dim i As Long, text As String',
+    '    text = "Report " & _',
+    '        """Q"""',
+    '    Selection.TypeText Text:=text',
+    '    Selection.TypeParagraph',
+    '    For i = 3 To 1 Step -1',
+    '        If i = 3 Then',
+    '            ActiveDocument.Content.InsertAfter "Three"',
+    '        ElseIf i = 2 Then',
+    '            Call WriteSecond()',
+    '        Else',
+    '            ActiveDocument.Content.InsertAfter vbCrLf & CStr(i)',
+    '        End If',
+    '    Next i',
+    '    Debug.Print UCase("ready")',
+    'End Sub',
+    'Private Sub WriteSecond()',
+    '    ActiveDocument.Content.InsertAfter vbCrLf & "2" & vbTab & "Two"',
+    'End Sub',
+    'Sub Fault()',
+    '    Selection.TypeText "This must stay in the preview"',
+    '    Debug.Print 5 / 0',
+    'End Sub',
+  ].join('\n'));
+  await dialog.getByRole('button', { name: 'Add module', exact: true }).click();
+  await expect(dialog.getByRole('status')).toHaveText('VBA module added to this draft.');
+  await dialog.getByRole('button', { name: 'Compile module' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('Module compiled. Choose a public Sub to preview.');
+  const procedure = dialog.getByLabel('Procedure');
+  await expect(procedure.locator('option')).toHaveText(['Report', 'Fault']);
+  await procedure.selectOption('Fault');
+  await dialog.getByRole('button', { name: 'Preview run' }).click();
+  await expect(dialog.getByRole('status')).toContainText('Division by zero.');
+  await expect(dialog.getByRole('button', { name: 'Apply macro changes' })).toBeHidden();
+  await expect(editable(page)).toContainText('Replace me');
+
+  await procedure.selectOption('Report');
+  await dialog.getByRole('button', { name: 'Preview run' }).click();
+  const preview = dialog.getByLabel('Macro preview');
+  await expect(preview).toContainText('Report "Q"');
+  await expect(preview).toContainText('READY');
+  await expect(editable(page)).toContainText('Replace me');
+  await dialog.getByRole('button', { name: 'Apply macro changes' }).click();
+  await expect(dialog.getByRole('status')).toHaveText('Macro changes applied to the document.');
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  const docx = await captureDocx(page, info, 'macro-output.docx');
+  const xml = await docx.file('word/document.xml')!.async('string');
+  expect(xml).toMatch(/Report &quot;Q&quot;<\/w:t>[\s\S]*<w:p>.*?Three[\s\S]*<w:p>.*?>2<\/w:t>[\s\S]*<w:tab\b[\s\S]*Two[\s\S]*<w:p>.*?>1<\/w:t>/);
+  expect(xml).not.toContain('Replace me');
+  expect(xml).not.toContain('This must stay in the preview');
+  await editable(page).getByText('Report "Q"', { exact: true }).click();
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+  await expect(editable(page)).toContainText('Replace me');
+  await expect(editable(page)).not.toContainText('Three');
+});
+
+test('rejects unsupported VBA methods and limits runaway procedures before exposing document edits', () => {
+  expect(() => compileVba('Option Explicit\nSub Test()\n Debug.Print missing\nEnd Sub')).toThrow(/Line 3: Variable missing is undeclared/);
+  expect(() => compileVba('Sub Test()\n ActiveDocument.Save\nEnd Sub')).toThrow(/Line 2: Method activedocument.save/);
+  expect(() => previewVba(compileVba('Sub Test()\n Test\nEnd Sub'), 'Test')).toThrow(/procedure call depth limit/);
+  const huge = compileVba('Sub Test()\nFor i = 1 To 1000000\nNext i\nEnd Sub');
+  expect(() => previewVba(huge, 'Test')).toThrow(/execution limit/);
 });
 
 test('edits a DOCM across reload and preserves its VBA project only in explicit DOCM exports', async ({ page }, info) => {

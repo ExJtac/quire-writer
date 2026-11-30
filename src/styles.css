@@ -257,6 +257,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
   background: var(--panel); color: var(--text); font-size: 12px; line-height: 1.55; tab-size: 4;
 }
 .vba-dialog textarea { display: block; width: 100%; height: 40dvh; resize: vertical; font-family: monospace; }
+#vba-preview { max-height: 26dvh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vba-dialog :is(.dialog-actions, .merge-control) { flex-wrap: wrap; }
 .template-dialog { width: min(860px, 94vw); max-height: 88dvh; }
 .template-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }

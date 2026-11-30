@@ -451,8 +451,14 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
     await expect(inspector.getByRole('status')).toHaveText('VBA source applied to this draft. Stored signatures were removed.');
     await inspector.getByRole('button', { name: 'Add standard module', exact: true }).click();
     await inspector.getByLabel('New module name').fill('DesktopTools');
+    await inspector.getByLabel('Edit module source').fill('Option Explicit\nSub Stamp()\n ActiveDocument.Content.InsertAfter " Desktop macro stamp."\nEnd Sub');
     await inspector.getByRole('button', { name: 'Add module', exact: true }).click();
     await expect(inspector.getByRole('status')).toHaveText('VBA module added to this draft.');
+    await inspector.getByRole('button', { name: 'Compile module' }).click();
+    await inspector.getByRole('button', { name: 'Preview run' }).click();
+    await expect(inspector.getByLabel('Macro preview')).toContainText('Desktop macro stamp.');
+    await inspector.getByRole('button', { name: 'Apply macro changes' }).click();
+    await expect(inspector.getByRole('status')).toHaveText('Macro changes applied to the document.');
     await inspector.getByRole('button', { name: 'Done', exact: true }).click();
     const templateFormats = [
       { extension: 'dotm', action: 'Save Word template with VBA (.dotm)…',
@@ -475,6 +481,7 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
       await expect(page.locator('#notice')).toHaveText(`Saved Desktop VBA.${extension}`);
       const template = await JSZip.loadAsync(await readFile(templatePath));
       assert.ok((await template.file('[Content_Types].xml').async('string')).includes(mainType));
+      assert.match(await template.file('word/document.xml').async('string'), /Desktop macro stamp\./);
       if (extension === 'dotm') {
         const authored = CFB.read(await template.file(fixture.path).async('nodebuffer'), { type: 'buffer' });
         assert(CFB.find(authored, '/VBA/DesktopTools'));

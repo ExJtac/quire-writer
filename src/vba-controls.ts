@@ -1,6 +1,7 @@
 import { attachmentName } from './attachment-contract';
 import { newVbaProject, replaceVbaSource, type VbaProject } from './macro-word';
 import { readVba, type VbaInventory } from './vba-inspector';
+import { compileVba, previewVba, type CompiledVba, type VbaEdit, type VbaPreview } from './vba-runtime';
 
 export const vbaMarkup = `
   <dialog id="vba-dialog" class="app-dialog vba-dialog" aria-labelledby="vba-title">
@@ -18,6 +19,15 @@ export const vbaMarkup = `
       <pre id="vba-source" aria-label="Module source" tabindex="0" hidden></pre>
       <label id="vba-new-name-label" for="vba-new-name" hidden>New module name <input id="vba-new-name" type="text" maxlength="31" spellcheck="false"></label>
       <textarea id="vba-source-edit" aria-label="Edit module source" spellcheck="false" autocapitalize="off" wrap="off" hidden></textarea>
+      <section id="vba-runtime" aria-label="Macro execution" hidden>
+        <div class="merge-control">
+          <button type="button" id="vba-compile">Compile module</button>
+          <label id="vba-procedure-label" hidden>Procedure<select id="vba-procedure"></select></label>
+          <button type="button" id="vba-run" hidden>Preview run</button>
+        </div>
+        <pre id="vba-preview" aria-label="Macro preview" tabindex="0" hidden></pre>
+        <button type="button" id="vba-commit" class="primary" hidden>Apply macro changes</button>
+      </section>
       <p id="vba-status" role="status" class="dialog-hint"></p>
       <div class="dialog-actions">
         <button type="button" id="vba-cancel" hidden>Cancel edit</button>
@@ -44,15 +54,38 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
   const status = dialog.querySelector<HTMLElement>('#vba-status')!;
   const nameLabel = dialog.querySelector<HTMLElement>('#vba-new-name-label')!;
   const nameInput = dialog.querySelector<HTMLInputElement>('#vba-new-name')!;
+  const runtime = dialog.querySelector<HTMLElement>('#vba-runtime')!;
+  const compileButton = dialog.querySelector<HTMLButtonElement>('#vba-compile')!;
+  const procedureLabel = dialog.querySelector<HTMLElement>('#vba-procedure-label')!;
+  const procedure = dialog.querySelector<HTMLSelectElement>('#vba-procedure')!;
+  const runButton = dialog.querySelector<HTMLButtonElement>('#vba-run')!;
+  const preview = dialog.querySelector<HTMLElement>('#vba-preview')!;
+  const commitButton = dialog.querySelector<HTMLButtonElement>('#vba-commit')!;
   let current: AbortController | undefined;
   let inventory: VbaInventory | undefined;
   let project: VbaProject | undefined;
   let apply: ((expected: VbaProject | undefined, updated: VbaProject) => void) | undefined;
+  let commit: ((edits: VbaEdit[]) => void) | undefined;
+  let compiled: CompiledVba | undefined;
+  let pending: VbaPreview | undefined;
   let adding = false;
 
   function notice(message: string, error = false) {
     status.textContent = message;
     status.classList.toggle('error', error);
+  }
+
+  function clearPreview() {
+    pending = undefined;
+    preview.hidden = commitButton.hidden = true;
+    preview.textContent = '';
+  }
+
+  function clearRuntime() {
+    compiled = undefined;
+    procedure.replaceChildren();
+    procedureLabel.hidden = runButton.hidden = true;
+    clearPreview();
   }
 
   function renderModule() {
@@ -64,6 +97,8 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
     exportButton.disabled = !module?.source;
     editButton.hidden = !apply || module?.source === undefined || module.readOnly;
     moduleSelect.disabled = false;
+    clearRuntime();
+    runtime.hidden = module?.kind !== 'Standard module' || !module.source;
     notice(module?.error ?? (module?.source === '' ? 'This module has no source text.' : ''), Boolean(module?.error));
   }
 
@@ -83,7 +118,8 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
   }
 
   function beginEdit(initialSource: string) {
-    source.hidden = editButton.hidden = addButton.hidden = true;
+    source.hidden = editButton.hidden = addButton.hidden = runtime.hidden = true;
+    clearRuntime();
     moduleSelect.disabled = exportButton.disabled = true;
     input.hidden = applyButton.hidden = cancelButton.hidden = false;
     input.value = initialSource;
@@ -100,6 +136,40 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
     finishEdit();
   }
 
+  compileButton.addEventListener('click', () => {
+    clearRuntime();
+    const module = inventory?.modules[moduleSelect.selectedIndex];
+    if (module?.kind !== 'Standard module' || !module.source) return;
+    try {
+      compiled = compileVba(module.source);
+      procedure.replaceChildren(...compiled.entries.map((name) => new Option(name, name)));
+      procedureLabel.hidden = runButton.hidden = !compiled.entries.length;
+      notice(compiled.entries.length ? 'Module compiled. Choose a public Sub to preview.' : 'Module compiled. There is no public Sub to run.');
+    } catch (error) { notice(error instanceof Error ? error.message : String(error), true); }
+  });
+  procedure.addEventListener('change', () => { clearPreview(); notice('Choose Preview run to see this procedure’s output.'); });
+  runButton.addEventListener('click', () => {
+    clearPreview();
+    if (!compiled) return;
+    try {
+      pending = previewVba(compiled, procedure.value);
+      const sections = pending.edits.map(({ target, text }) => `${target === 'selection' ? 'At the selection' : 'At the end of the document'}\n${text}`);
+      if (pending.output.length) sections.push(`Debug output\n${pending.output.join('\n')}`);
+      preview.textContent = sections.join('\n\n');
+      preview.hidden = !sections.length;
+      commitButton.hidden = !commit || !pending.edits.length;
+      notice(pending.edits.length ? (commit ? 'Preview is ready. Apply it to update the document.' : 'Preview is ready. Switch to Editing to apply document changes.')
+        : 'The procedure finished without document changes.');
+    } catch (error) { notice(error instanceof Error ? error.message : String(error), true); }
+  });
+  commitButton.addEventListener('click', () => {
+    if (!pending?.edits.length || !commit) return;
+    try {
+      commit(pending.edits);
+      clearPreview();
+      notice('Macro changes applied to the document.');
+    } catch (error) { notice(error instanceof Error ? error.message : String(error), true); }
+  });
   editButton.addEventListener('click', () => {
     const module = inventory?.modules[moduleSelect.selectedIndex];
     if (!apply || module?.source === undefined || module.readOnly) return;
@@ -180,18 +250,22 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
     inventory = undefined;
     project = undefined;
     apply = undefined;
+    commit = undefined;
+    clearRuntime();
     input.value = '';
     nameInput.value = '';
     source.textContent = '';
   });
 
-  return async (openedProject: VbaProject | undefined, applySource?: typeof apply) => {
+  return async (openedProject: VbaProject | undefined, applySource?: typeof apply, applyEdits?: typeof commit) => {
     current?.abort();
     const opening = current = new AbortController();
     inventory = undefined;
     project = openedProject;
     apply = applySource;
-    details.hidden = controls.hidden = moduleDetails.hidden = source.hidden = true;
+    commit = applyEdits;
+    clearRuntime();
+    details.hidden = controls.hidden = moduleDetails.hidden = source.hidden = runtime.hidden = true;
     source.textContent = '';
     moduleSelect.replaceChildren();
     adding = false;

@@ -2,6 +2,7 @@ import { SuperDoc, type DocumentMode } from 'superdoc';
 import 'superdoc/style.css';
 import type { SharedRoom } from './coauthor';
 import { mergeFieldAttributes, type MergeInsertion } from './mail-merge';
+import type { VbaEdit } from './vba-runtime';
 
 export type EditorView = {
   engine: SuperDoc;
@@ -162,6 +163,73 @@ export function prepareMergeField(engine: SuperDoc, insertion: MergeInsertion): 
     if (!target.empty || !editor.commands.insertContentAt(target.from, field)) {
       throw new Error('The merge field could not be inserted at this position.');
     }
+  };
+}
+
+export function prepareVbaEdits(engine: SuperDoc): (edits: VbaEdit[]) => void {
+  const presentation = presentationFor(engine);
+  const editor = presentation?.getActiveEditor();
+  const original = editor?.state;
+  const story = presentation?.getActiveStoryLocator();
+  return (edits) => {
+    if (!editor || !original || !editor.isEditable || (story && story.storyType !== 'body')) {
+      throw new Error('Open the document body in Editing mode before applying a macro.');
+    }
+    if (editor.state.doc !== original.doc) throw new Error('The document changed. Reopen the VBA project to capture the new document.');
+    const { paragraph, tab } = editor.schema.nodes;
+    const tr = editor.state.tr;
+    let { from, to } = original.selection;
+    let moved = false;
+
+    function write(start: number, finish: number, text: string): number {
+      let position = start;
+      const point = tr.doc.resolve(start);
+      const marks = (start === finish ? point.marks() : point.marksAcross(tr.doc.resolve(finish))) ?? [];
+      tr.delete(start, finish);
+      for (const [lineIndex, line] of text.split(/\r\n|\r|\n/).entries()) {
+        if (lineIndex) {
+          const depth = tr.doc.resolve(position).depth;
+          tr.split(position, depth, [{ type: paragraph }]);
+          position += depth * 2;
+        }
+        for (const [pieceIndex, piece] of line.split('\t').entries()) {
+          if (pieceIndex) {
+            const node = tab.create();
+            tr.insert(position, node);
+            position += node.nodeSize;
+          }
+          if (piece) {
+            tr.insert(position, tr.doc.type.schema.text(piece, marks));
+            position += piece.length;
+          }
+        }
+      }
+      return position;
+    }
+
+    for (const { target, text } of edits) {
+      if (target === 'selection') {
+        const start = tr.doc.resolve(from), finish = tr.doc.resolve(to);
+        const inParagraph = (point: typeof start) => point.depth >= 1 && point.node(1).type === paragraph &&
+          (point.depth === 1 || (point.depth === 2 && point.parent.type === editor.schema.nodes.run));
+        if (!inParagraph(start) || !inParagraph(finish) || start.start(1) !== finish.start(1)) {
+          throw new Error('Select text or place the cursor in one body paragraph before applying this macro.');
+        }
+        from = to = write(from, to, text);
+        moved = true;
+      } else {
+        const firstStep = tr.steps.length;
+        if (tr.doc.lastChild?.type !== paragraph) tr.insert(tr.doc.content.size, paragraph.create());
+        const end = tr.doc.content.size - 1;
+        write(end, end, text);
+        const mapping = tr.mapping.slice(firstStep);
+        from = mapping.map(from, -1);
+        to = mapping.map(to, -1);
+      }
+    }
+    if (!tr.docChanged) return;
+    editor.dispatch(tr);
+    if (moved) editor.commands.setTextSelection({ from, to });
   };
 }
 
