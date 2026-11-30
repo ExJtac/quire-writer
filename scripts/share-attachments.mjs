@@ -5,6 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import { attachmentsChanged, attachmentRoute, checkAttachmentLimits, maxAttachmentMetadata, maxAttachmentTotal,
   parseAttachmentList, parseAttachmentManifest, validAttachmentDigest, validAttachmentId } from '../src/attachment-contract.ts';
 import { replaceFile } from './collaboration-storage.mjs';
+import { invitationBearer } from '../src/collaboration-invitations.ts';
 
 const emptyManifest = { revision: 0, files: [] };
 const transferLimit = 4;
@@ -240,12 +241,17 @@ export function createAttachmentHandler(storage, authorize) {
       return;
     }
     try {
-      const token = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.authorization ?? '')?.[1];
-      try { authorize(room, token); } catch { throw new AttachmentRequestError(401, 'The server rejected the attachment invitation.'); }
+      let role;
+      try { role = authorize(room, invitationBearer(request.headers.authorization)); } catch {
+        throw new AttachmentRequestError(401, 'The server rejected the attachment invitation.');
+      }
       if (!validAttachmentDigest(room) || extra.length || (id !== undefined && !validAttachmentId(id))) {
         throw new AttachmentRequestError(404, 'Shared attachment route not found.');
       }
       const directory = join(storage, 'attachments', room);
+      if (role === 'viewer' && (request.method === 'POST' || request.method === 'DELETE')) {
+        throw new AttachmentRequestError(403, 'This invitation allows viewing and downloading shared attachments.');
+      }
       if (request.method === 'GET') {
         if (id) await sendAttachment(response, await withRoomState(room, () => openAttachment(directory, id)));
         else reply(response, 200, await withRoomState(room, () => manifestAt(directory)));

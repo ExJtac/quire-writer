@@ -2,6 +2,7 @@ import type { HocuspocusProvider } from '@hocuspocus/provider';
 import { attachmentDigest, type AttachmentPayload } from './attachments';
 import { attachmentsChanged, attachmentRoute, maxAttachmentMetadata, parseAttachmentManifest,
   type Attachment, type AttachmentManifest } from './attachment-contract';
+import { roomHttpEndpoint } from './collaboration-invitations';
 
 async function boundedBody(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   const output = new Uint8Array(limit);
@@ -32,10 +33,9 @@ export class SharedAttachments {
   private unsupported = false;
   private problem?: string;
 
-  constructor(address: URL, room: string, private readonly token: string, private readonly provider: HocuspocusProvider) {
-    this.endpoint = new URL(address);
-    this.endpoint.protocol = this.endpoint.protocol === 'wss:' ? 'https:' : 'http:';
-    this.endpoint.pathname = this.endpoint.pathname.replace(/\/+$/, '') + attachmentRoute + room;
+  constructor(address: URL, room: string, private readonly token: string, private readonly provider: HocuspocusProvider,
+    private readonly readOnly: boolean) {
+    this.endpoint = roomHttpEndpoint(address, attachmentRoute, room);
     this.provider.on('stateless', this.onMessage);
     this.provider.on('synced', this.onSynced);
     this.provider.on('status', this.onConnectionChange);
@@ -50,12 +50,13 @@ export class SharedAttachments {
   }
 
   get editable(): boolean {
-    return this.available && this.provider.isConnected && this.provider.synced;
+    return !this.readOnly && this.available && this.provider.isConnected && this.provider.synced;
   }
 
   get notice(): string {
     if (this.unsupported) return 'This collaboration server does not support shared attachments.';
     if (this.problem) return this.manifest ? 'Showing the last loaded attachments. ' + this.problem : this.problem;
+    if (this.available && this.readOnly) return 'View-only access includes downloading shared attachments.';
     if (this.available && !this.editable) return 'Reconnecting to the shared document. Cached attachments are available.';
     return this.manifest ? 'Everyone with the invitation can open these attachments.' : 'Loading shared attachments…';
   }
@@ -183,6 +184,7 @@ export class SharedAttachments {
   };
 
   async remove(id: string): Promise<void> {
+    if (this.readOnly) throw new Error(this.notice);
     await this.request('DELETE', this.applyResponse, id);
   }
 

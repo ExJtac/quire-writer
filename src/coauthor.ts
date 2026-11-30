@@ -1,6 +1,7 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { Doc } from 'yjs';
 import { SharedAttachments } from './shared-attachments';
+import { invitationKey, roomHttpEndpoint, viewerInvitationRoute, viewerTokenPrefix } from './collaboration-invitations';
 
 const roomMetadata = 'quire-room';
 export const localCollaborationServer = 'ws://127.0.0.1:12345';
@@ -10,6 +11,8 @@ export type SharedRoom = {
   doc: Doc;
   provider: HocuspocusProvider;
   attachments: SharedAttachments;
+  role: 'editor' | 'viewer';
+  makeViewInvitation?: () => Promise<string>;
   name: () => string | undefined;
   publish: (name: string) => Promise<void>;
   close: () => void;
@@ -57,11 +60,12 @@ function confirmPublished(provider: HocuspocusProvider): Promise<void> {
 
 export async function connectRoom(invitation: string): Promise<SharedRoom> {
   const url = endpoint(invitation);
-  const token = /^#quire=([a-f0-9]{64})$/.exec(url.hash)?.[1];
+  const view = /^#quire-view=([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(url.hash);
+  const token = view ? viewerTokenPrefix + view[2] : /^#quire=([a-f0-9]{64})$/.exec(url.hash)?.[1];
   if (!token) throw new Error('Paste a Quire collaboration invitation.');
   const invite = url.href;
   url.hash = '';
-  const room = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+  const room = view ? view[1] : hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
   const socket = new HocuspocusProviderWebsocket({ url: url.href, connect: false });
   const doc = new Doc();
   let closed = false;
@@ -107,15 +111,32 @@ export async function connectRoom(invitation: string): Promise<SharedRoom> {
         reject(error);
       }
     });
-    attachments = new SharedAttachments(url, room, token, connected);
+    if (view && connected.authorizedScope !== 'readonly') throw new Error('The server did not grant view-only access.');
+    const role = connected.authorizedScope === 'readonly' ? 'viewer' : 'editor';
+    attachments = new SharedAttachments(url, room, token, connected, role === 'viewer');
     const metadata = doc.getMap(roomMetadata);
     return {
-      invite, doc, provider: connected, attachments, close,
+      invite, doc, provider: connected, attachments, close, role,
+      makeViewInvitation: role === 'editor' ? async () => {
+        const target = roomHttpEndpoint(url, viewerInvitationRoute, room);
+        const response = await fetch(target, { method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
+          headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10_000) });
+        if (!response.ok) throw new Error('The collaboration server could not create a view-only invitation.');
+        const body: unknown = await response.json();
+        if (!body || typeof body !== 'object' || !('token' in body) ||
+            typeof body.token !== 'string' || !invitationKey.test(body.token)) {
+          throw new Error('The collaboration server returned an invalid view-only invitation.');
+        }
+        const address = new URL(url);
+        address.hash = 'quire-view=' + room + '.' + body.token;
+        return address.href;
+      } : undefined,
       name: () => {
         const name = metadata.get('name');
         return typeof name === 'string' && name.trim() ? name : undefined;
       },
       publish: async (name) => {
+        if (role !== 'editor') throw new Error('This invitation grants view-only access.');
         metadata.set('name', name);
         await confirmPublished(connected);
       },

@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import JSZip from 'jszip';
+import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
+import { Doc } from 'yjs';
 import { attachmentRoute, type Attachment, type AttachmentManifest } from '../src/attachment-contract';
+import { viewerInvitationRoute } from '../src/collaboration-invitations';
 import { startServer, stopServer, type Server } from './fixtures/collaboration-server';
 
 const document = (page: Page) => page.locator('.document-editor:not(.staging) .superdoc-page');
@@ -14,11 +17,12 @@ async function fileAction(page: Page, name: string) {
   await page.getByRole('button', { name, exact: true }).click();
 }
 
-async function joinRoom(page: Page, invitation: string) {
+async function joinRoom(page: Page, invitation: string, role: 'editor' | 'viewer' = 'editor') {
   await fileAction(page, 'Share and coauthor…');
   await page.getByLabel('Invitation to join').fill(invitation);
   await page.getByRole('button', { name: 'Join document' }).click();
-  await expect(page.locator('#notice')).toHaveText('Joined the shared document.', { timeout: 14_000 });
+  await expect(page.locator('#notice')).toHaveText(role === 'editor' ? 'Joined the shared document.'
+    : 'Joined the shared document with view-only access.', { timeout: 14_000 });
 }
 
 async function shareRoom(page: Page, server: Server): Promise<string> {
@@ -101,6 +105,94 @@ test('coauthors between browser profiles and restores the room after a server re
     await expect(document(returning)).toContainText('Creator contribution.');
   } finally {
     for (const peer of peers) await peer.close().catch(() => {});
+    await stopServer(server);
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test('view-only invitations enforce document and attachment permissions and survive a restart', async ({ page, browser, baseURL, request }) => {
+  test.setTimeout(75_000);
+  const storage = await mkdtemp(join(tmpdir(), 'quire-viewer-role-'));
+  let server: Server | undefined;
+  let viewer: Page | undefined;
+  const original = Buffer.from('View-only attachment');
+  try {
+    server = await startServer(storage);
+    await page.goto('/');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+    const panel = await openAttachments(page);
+    await panel.getByLabel('Select attachments').setInputFiles({ name: 'Brief.txt', mimeType: 'text/plain', buffer: original });
+    await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
+    await panel.getByRole('button', { name: 'Done', exact: true }).click();
+    const editor = await shareRoom(page, server);
+    await fileAction(page, 'Shared document…');
+    const roleDialog = page.getByRole('dialog', { name: 'Share and coauthor' });
+    await roleDialog.getByRole('button', { name: 'Get view-only invitation' }).click();
+    const invitation = roleDialog.getByLabel('View-only invitation', { exact: true });
+    await expect(invitation).toBeVisible();
+    const view = new URL(await invitation.inputValue());
+    await roleDialog.getByRole('button', { name: 'Done', exact: true }).click();
+
+    const { room, endpoint } = roomFilesEndpoint(editor);
+    const [, token] = new RegExp('^#quire-view=' + room + '\\.([a-f0-9]{64})$').exec(view.hash)!;
+    expect(view.hash).not.toContain(new URL(editor).hash.slice('#quire='.length));
+    const headers = { Authorization: 'Bearer view:' + token };
+    const manifest: AttachmentManifest = await (await request.get(endpoint, { headers })).json();
+    expect(manifest.files.map(({ name }) => name)).toEqual(['Brief.txt']);
+    const asset = endpoint + '/' + manifest.files[0].id;
+    expect(await (await request.get(asset, { headers })).body()).toEqual(original);
+    expect((await request.post(endpoint, { headers })).status()).toBe(403);
+    expect((await request.delete(asset, { headers })).status()).toBe(403);
+    expect((await request.post('http://' + view.host + viewerInvitationRoute + room, { headers })).status()).toBe(403);
+
+    viewer = await browser.newPage({ baseURL });
+    await viewer.goto('/');
+    await joinRoom(viewer, view.href, 'viewer');
+    await expect(viewer.getByRole('combobox', { name: 'Document mode' })).toHaveValue('viewing');
+    await expect(viewer.getByRole('combobox', { name: 'Document mode' })).toBeDisabled();
+    const viewPanel = await openAttachments(viewer);
+    await expect(viewPanel.getByRole('button', { name: 'Attach files…' })).toBeDisabled();
+    await viewPanel.getByRole('button', { name: 'Brief.txt', exact: true }).click();
+    await expect(viewPanel.getByRole('button', { name: 'Download attachment' })).toBeEnabled();
+    await expect(viewPanel.getByRole('button', { name: 'Remove attachment' })).toBeDisabled();
+    await viewPanel.getByRole('button', { name: 'Done', exact: true }).click();
+
+    const readerDoc = new Doc();
+    const socket = new HocuspocusProviderWebsocket({ url: server.address, connect: false, quiet: true });
+    const transport = new HocuspocusProvider({ name: room, token: 'view:' + token, websocketProvider: socket,
+      document: readerDoc, awareness: null, broadcast: false, connect: false, quiet: true });
+    try {
+      await transport.connect();
+      await expect.poll(() => transport.synced).toBe(true);
+      expect(transport.authorizedScope).toBe('readonly');
+      // Exercise the normal sync API against a server-authorized viewing connection.
+      readerDoc.getMap('quire-room').set('name', 'Viewer write');
+      expect(transport.hasUnsyncedChanges).toBe(true);
+      await page.locator('.superdoc-page .superdoc-fragment').first().click({ position: { x: 3, y: 9 } });
+      await page.keyboard.insertText('Live revision. ');
+      await expect(document(viewer)).toContainText('Live revision.');
+      expect(transport.hasUnsyncedChanges).toBe(true);
+    } finally {
+      transport.destroy();
+      socket.destroy();
+      readerDoc.destroy();
+    }
+
+    await fileAction(viewer, 'Shared document…');
+    await expect(viewer.getByRole('textbox', { name: 'View-only invitation', exact: true })).toBeVisible();
+    await viewer.getByRole('button', { name: 'Leave shared session' }).click();
+    await expect(viewer.getByRole('combobox', { name: 'Document mode' })).toBeEnabled();
+    await fileAction(page, 'Shared document…');
+    await page.getByRole('button', { name: 'Leave shared session' }).click();
+    await expect(page.locator('#notice')).toContainText('Left the shared session.');
+    await stopServer(server);
+    server = await startServer(storage);
+    view.port = new URL(server.address).port;
+    await joinRoom(viewer, view.href, 'viewer');
+    await expect(document(viewer)).toContainText('Live revision.');
+    await expect(viewer.getByRole('textbox', { name: 'Document name' })).toHaveValue('Welcome to Quire');
+  } finally {
+    await viewer?.close().catch(() => {});
     await stopServer(server);
     await rm(storage, { recursive: true, force: true });
   }

@@ -11,6 +11,7 @@ import JSZip from 'jszip';
 import { preview } from 'vite';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
 import { startEmailFixture } from './fixtures/email-server.ts';
+import { startServer, stopServer } from './fixtures/collaboration-server.ts';
 
 const host = '127.0.0.1';
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
@@ -405,4 +406,30 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await expect.poll(() => read('#email-progress')).toContain('1 accepted');
   assert.deepEqual(relay.received.map(({ recipients }) => recipients), [['ada@example.test']]);
   assert.match(relay.received[0].raw, /Subject: Note for Ada/);
+  await click('#merge-close');
+
+  const rooms = await mkdtemp(join(tmpdir(), 'quire-safari-viewer-'));
+  let server;
+  t.after(async () => {
+    await stopServer(server);
+    await rm(rooms, { recursive: true, force: true });
+  });
+  server = await startServer(rooms);
+  await click('#file-menu summary');
+  await click('[data-action="coauthor"]');
+  await execute((address) => { document.querySelector('#coauthor-server').value = address; }, server.address);
+  await click('[data-action="coauthor-start"]');
+  await expect.poll(() => read('#coauthor-invite', 'value')).toContain('#quire=');
+  await click('[data-action="coauthor-make-view"]');
+  await expect.poll(() => read('#coauthor-view-invite', 'value')).toContain('#quire-view=');
+  const view = await read('#coauthor-view-invite', 'value');
+  await click('[data-action="coauthor-leave"]');
+  await expect.poll(() => read('#notice')).toContain('Left the shared session.');
+  await click('#file-menu summary');
+  await click('[data-action="coauthor"]');
+  await execute((invitation) => { document.querySelector('#coauthor-join').value = invitation; }, view);
+  await click('[data-action="coauthor-join"]');
+  await expect.poll(() => read('#notice')).toBe('Joined the shared document with view-only access.');
+  assert.equal(await execute(() => document.querySelector('[aria-label="Document mode"]').disabled), true);
+  await expect.poll(() => read(page)).toContain('Quire password test document');
 });

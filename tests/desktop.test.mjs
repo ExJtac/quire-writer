@@ -507,7 +507,7 @@ test('desktop reviews and sends an email through a loopback SMTP relay', { timeo
   }
 });
 
-test('desktop profiles share and download the same attachment', { timeout: 60_000 }, async () => {
+test('desktop profiles share attachments under editor and view-only invitations', { timeout: 60_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-coauthor-'));
   let server;
   let host;
@@ -537,6 +537,11 @@ test('desktop profiles share and download the same attachment', { timeout: 60_00
     await expect(invitation).toBeVisible({ timeout: 20_000 });
     await expect.poll(async () => /^ws:\/\/127\.0\.0\.1:\d+\/#quire=[a-f0-9]{64}$/.test(await invitation.inputValue())).toBe(true);
     const invite = await invitation.inputValue();
+    await hostPage.getByRole('button', { name: 'Get view-only invitation' }).click();
+    const viewInput = hostPage.getByRole('textbox', { name: 'View-only invitation' });
+    await expect(viewInput).toBeVisible();
+    const viewInvite = await viewInput.inputValue();
+    await hostPage.getByRole('dialog', { name: 'Share and coauthor' }).getByRole('button', { name: 'Done', exact: true }).click();
 
     guest = await launchApplication(join(temp, 'guest'));
     const guestPage = await readyWindow(guest);
@@ -555,6 +560,19 @@ test('desktop profiles share and download the same attachment', { timeout: 60_00
     await guestAttachments.getByRole('button', { name: 'Download attachment' }).click();
     await expect(guestAttachments.locator('#attachment-status')).toHaveText('Attachment exported.');
     assert.deepEqual(await readFile(download), original);
+    await guestAttachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await fileAction(guestPage, 'Shared document…');
+    await guestPage.getByRole('button', { name: 'Leave shared session' }).click();
+    await expect(guestPage.locator('#notice')).toContainText('Left the shared session.');
+    await fileAction(guestPage, 'Share and coauthor…');
+    await joining.fill(viewInvite);
+    await guestPage.getByRole('button', { name: 'Join document' }).click();
+    await expect(guestPage.locator('#notice')).toHaveText('Joined the shared document with view-only access.', { timeout: 20_000 });
+    await expect(guestPage.getByRole('combobox', { name: 'Document mode' })).toBeDisabled();
+    await expect(guestPage.getByRole('combobox', { name: 'Document mode' })).toHaveValue('viewing');
+    await openAttachments(guestPage);
+    await expect(guestAttachments.getByRole('button', { name: 'Attach files…' })).toBeDisabled();
+    await expect(guestAttachments.getByRole('button', { name: 'shared.txt', exact: true })).toBeVisible();
   } finally {
     await closeApplication(guest);
     await closeApplication(host);

@@ -167,12 +167,20 @@ app.innerHTML = `
       </section>
       <section id="coauthor-connected" hidden>
         <p id="coauthor-connection" role="status"></p>
-        <label>Editor invitation <input id="coauthor-invite" type="url" spellcheck="false" readonly></label>
-        <p class="dialog-hint">Anyone with this invitation can edit the shared document.</p>
+        <label><span id="coauthor-invite-label">Editor invitation</span> <input id="coauthor-invite" type="url" spellcheck="false" readonly></label>
+        <p id="coauthor-role-hint" class="dialog-hint">Anyone with this invitation can edit the shared document.</p>
         <div class="dialog-actions">
           <button data-action="coauthor-leave" type="button">Leave shared session</button>
           <button data-action="coauthor-copy" type="button" class="primary">Copy invitation</button>
         </div>
+        <section id="coauthor-share-view" hidden>
+          <div class="dialog-actions"><button data-action="coauthor-make-view" type="button">Get view-only invitation</button></div>
+          <div id="coauthor-view-link" hidden>
+            <label>View-only invitation <input id="coauthor-view-invite" type="url" spellcheck="false" readonly></label>
+            <p class="dialog-hint">Recipients can read the live document and download its attachments.</p>
+            <div class="dialog-actions"><button data-action="coauthor-copy-view" type="button">Copy view-only invitation</button></div>
+          </div>
+        </section>
       </section>
       <div class="dialog-actions"><button>Done</button></div>
     </form>
@@ -212,6 +220,7 @@ const historyDialog = element<HTMLDialogElement>('history-dialog');
 const coauthorDialog = element<HTMLDialogElement>('coauthor-dialog');
 const coauthorServer = element<HTMLInputElement>('coauthor-server');
 const coauthorInvite = element<HTMLInputElement>('coauthor-invite');
+const coauthorViewInvite = element<HTMLInputElement>('coauthor-view-invite');
 coauthorServer.value = localCollaborationServer;
 const pageLayoutDialog = element<HTMLDialogElement>('page-layout-dialog');
 const showPageLayout = bindPageLayout(pageLayoutDialog);
@@ -289,8 +298,9 @@ function saveState(text: string, state: 'saved' | 'dirty' | 'error' = 'dirty'): 
 function setBusy(value: boolean): void {
   busy = value;
   canvas.setAttribute('aria-busy', String(value));
-  nameInput.disabled = value || !current;
-  modeInput.disabled = value || !current;
+  const viewingShared = current?.room?.role === 'viewer';
+  nameInput.disabled = value || !current || viewingShared;
+  modeInput.disabled = value || !current || viewingShared;
   actions.forEach((button) => {
     const action = button.dataset.action;
     button.disabled = action !== 'sidebar' && (value || (!current && action !== 'new' && action !== 'open' && action !== 'templates'));
@@ -473,7 +483,7 @@ async function openDocument(
   view.toolbar.classList.remove('staging');
   canvas.scrollTop = 0;
   canvas.scrollLeft = 0;
-  modeInput.value = 'editing';
+  modeInput.value = session.room?.role === 'viewer' ? 'viewing' : 'editing';
   nameInput.value = session.name;
   renderVbaActions(session);
   element('coauthor-menu').textContent = session.room ? 'Shared document…' : 'Share and coauthor…';
@@ -724,7 +734,14 @@ function showCoauthorDialog(): void {
   element('coauthor-connect').hidden = Boolean(room);
   element('coauthor-connected').hidden = !room;
   if (room) {
+    const viewing = room.role === 'viewer';
     coauthorInvite.value = room.invite;
+    coauthorViewInvite.value = '';
+    element('coauthor-invite-label').textContent = viewing ? 'View-only invitation' : 'Editor invitation';
+    element('coauthor-role-hint').textContent = viewing ? 'This invitation opens the live document for viewing and downloading.'
+      : 'Anyone with this invitation can edit the shared document.';
+    element('coauthor-share-view').hidden = !room.makeViewInvitation;
+    element('coauthor-view-link').hidden = true;
     element('coauthor-connection').textContent = room.provider.isConnected ? 'Connected to the shared document.' : 'Reconnecting to the shared document…';
   }
   coauthorDialog.showModal();
@@ -756,7 +773,7 @@ async function joinCoauthoring(): Promise<void> {
     throw error;
   }
   input.value = '';
-  tell('Joined the shared document.');
+  tell(room.role === 'viewer' ? 'Joined the shared document with view-only access.' : 'Joined the shared document.');
 }
 
 async function leaveCoauthoring(): Promise<void> {
@@ -917,14 +934,33 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       coauthorDialog.close();
       void work(action === 'coauthor-start' ? startCoauthoring : action === 'coauthor-join' ? joinCoauthoring : leaveCoauthoring);
       break;
+    case 'coauthor-make-view': {
+      const room = current?.room;
+      const createInvitation = room?.makeViewInvitation;
+      if (createInvitation) void work(async () => {
+        try {
+          const invitation = await createInvitation();
+          if (!coauthorDialog.open || current?.room !== room) return;
+          coauthorViewInvite.value = invitation;
+          element('coauthor-view-link').hidden = false;
+          element('coauthor-connection').textContent = 'The view-only invitation is ready.';
+        } catch (error) {
+          element('coauthor-connection').textContent = message(error);
+        }
+      });
+      break;
+    }
     case 'coauthor-copy':
-      coauthorInvite.select();
-      void navigator.clipboard?.writeText(coauthorInvite.value).then(() => {
+    case 'coauthor-copy-view': {
+      const invitation = action === 'coauthor-copy' ? coauthorInvite : coauthorViewInvite;
+      invitation.select();
+      void navigator.clipboard?.writeText(invitation.value).then(() => {
         element('coauthor-connection').textContent = 'Invitation copied.';
       }, () => {
         element('coauthor-connection').textContent = 'Copy the selected invitation.';
       });
       break;
+    }
     case 'print':
       if (engine) void work(async () => {
         if (window.quireDesktop) await window.quireDesktop.print();
@@ -1122,9 +1158,15 @@ fileInput.addEventListener('change', () => {
     if (imported.macros && imported.macroFormat) tell(`Opened the ${imported.macroFormat.toUpperCase()} and retained its VBA project.`);
   });
 });
-modeInput.addEventListener('change', () => current?.view.engine.setDocumentMode(modeInput.value as DocumentMode));
+modeInput.addEventListener('change', () => {
+  if (current?.room?.role === 'viewer') {
+    modeInput.value = 'viewing';
+    return;
+  }
+  current?.view.engine.setDocumentMode(modeInput.value as DocumentMode);
+});
 nameInput.addEventListener('input', () => {
-  if (!current) return;
+  if (!current || current.room?.role === 'viewer') return;
   const next = documentName(nameInput.value);
   if (next === current.name) return;
   current.name = next;
