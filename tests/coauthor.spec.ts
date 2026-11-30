@@ -279,8 +279,22 @@ test('grants commenters separate review permission and persists resolved comment
     await expect(viewerReview.locator('li')).toContainText('Check the introductory example.');
     const id = await row.getAttribute('data-review-id');
     expect(id).toBeTruthy();
-    expect((await request.patch(endpoint, { headers, data: { id, resolved: true } })).status()).toBe(403);
-    expect((await request.post(endpoint, { headers, data: { id, author: 'Ada', text: 'Check the introductory example.', quote: 'Welcome to Quire.' } })).status()).toBe(200);
+    // Exercise these requests in the commenter's browser after the interactive
+    // step, including the CORS preflight for the permission check.
+    const statuses = await commenter.evaluate(async ({ endpoint, headers, id }) => {
+      async function send(method: 'PATCH' | 'POST', body: object) {
+        const response = await fetch(endpoint, {
+          method, headers: { ...headers, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        return response.status;
+      }
+      return {
+        resolution: await send('PATCH', { id, resolved: true }),
+        replay: await send('POST', { id, author: 'Ada', text: 'Check the introductory example.', quote: 'Welcome to Quire.' }),
+      };
+    }, { endpoint, headers, id });
+    expect(statuses).toEqual({ resolution: 403, replay: 200 });
     await expect(editorReview.locator('li')).toHaveCount(1);
     await row.getByRole('button', { name: 'Resolve comment' }).click();
     await expect(editorReview.getByRole('status')).toHaveText('Comment resolved.');
