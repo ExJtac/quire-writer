@@ -13,6 +13,9 @@ import { bindEnvelopes, envelopeMarkup } from './envelope-controls';
 import type { EnvelopeContents, EnvelopeLayout, EnvelopeOutput, EnvelopeSource } from './mailing-envelopes';
 import { bindMergeAnswer, bindMergePrompts, mergeAnswerDialog, mergePromptFields } from './merge-prompt-controls';
 import type { RequestMergeAnswer } from './merge-prompts';
+import { bindEmailMerge, emailMarkup } from './email-controls';
+import type { EmailDestination } from './merge-email';
+import type { EmailMessage } from './merge-email-contract';
 
 export const mailMergeMarkup = `
   <dialog id="mail-merge-dialog" class="app-dialog mail-merge-dialog" aria-labelledby="mail-merge-title">
@@ -109,6 +112,7 @@ export const mailMergeMarkup = `
         </details>
         ${mergePromptFields}
         ${mailLabelsMarkup}
+        ${emailMarkup}
         <details class="merge-options-group" id="merge-directory">
           <summary>Directory merge</summary>
           <p class="dialog-hint">Repeat the document body into one catalog or roster. Leave the range blank to use every filtered recipient.</p>
@@ -141,6 +145,7 @@ type MergeActions = {
   saveLabels: (layout: LabelLayout, contents: MailingContents, recipients: Recipients, mapping: MergeMapping,
     output: LabelOutput) => Promise<boolean>;
   saveEnvelopes: (layout: EnvelopeLayout, contents: EnvelopeContents, source: EnvelopeSource, output: EnvelopeOutput) => Promise<boolean>;
+  prepareEmail: (recipients: Recipients, destination: EmailDestination, mapping: MergeMapping, ask: RequestMergeAnswer) => Promise<EmailMessage[]>;
 };
 
 export function bindMailMerge(dialog: HTMLDialogElement) {
@@ -227,6 +232,26 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
   let generation = 0;
   let busy = false;
   let columnMatches: MergeMapping = {};
+  const email = bindEmailMerge(dialog.querySelector<HTMLDetailsElement>('#merge-email')!, (options) => {
+    if (!visible?.rows.length || !actions) return;
+    const data = visible;
+    const prepare = actions.prepareEmail;
+    const mapping = { ...columnMatches };
+    void doWork(async () => {
+      showStatus('Preparing personalized emails…');
+      try {
+        email.review(await prepare(data, options, mapping, ask));
+        showStatus('');
+      } catch (error) {
+        if (!(error instanceof DOMException && error.name === 'AbortError')) throw error;
+        showStatus('Merge canceled.');
+      }
+    });
+  }, (action) => { void doWork(action); });
+  dialog.querySelector('#merge-email')!.addEventListener('keydown', (event) => {
+    if (event instanceof KeyboardEvent && event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
+  });
+  dialog.addEventListener('close', () => email.clearToken());
   const prompts = bindMergePrompts(dialog.querySelector<HTMLDetailsElement>('#merge-prompts')!, insertField);
   const ask = bindMergeAnswer(document.querySelector<HTMLDialogElement>('#merge-answer-dialog')!);
   const labels = bindMailLabels(dialog.querySelector<HTMLDetailsElement>('#merge-labels')!, (layout, contents, output) => {
@@ -358,6 +383,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
         : visible.rows.length.toLocaleString() + ' of ' + recipients.rows.length.toLocaleString() + ' recipients match';
     recipient.max = String(Math.max(1, visible?.rows.length ?? 0));
     recipient.value = '1';
+    email.rows(Boolean(visible?.rows.length));
     updatePreview();
     enable(busy);
   }
@@ -367,6 +393,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     field.replaceChildren();
     ruleField.replaceChildren();
     barcodeColumn.replaceChildren();
+    email.columns(recipients?.columns ?? []);
     filter.replaceChildren(new Option('Any column', ''));
     sort.replaceChildren(new Option('Source order', ''));
     for (const name of recipients?.columns ?? []) {
@@ -397,6 +424,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
     barcodeColumn.disabled = barcodeType.disabled = barcodeText.disabled = barcodeInsert.disabled = locked;
     labels.lock(locked);
     envelopes.lock(locked);
+    email.lock(locked);
     prompts.lock(locked);
   }
 
@@ -620,6 +648,7 @@ export function bindMailMerge(dialog: HTMLDialogElement) {
       labels.reset();
       envelopes.reset();
       prompts.reset();
+      email.reset();
       enable(false);
       render();
     },

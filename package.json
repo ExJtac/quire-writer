@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit",
     "preview": "vite preview --host 127.0.0.1",
     "collaboration": "node scripts/serve-collaboration.mjs",
+    "email-relay": "node scripts/email-relay.mjs",
     "test": "playwright test",
     "test:desktop": "node --test tests/desktop.test.mjs",
     "test:safari": "node --test tests/safari.test.mjs",
@@ -33,6 +34,7 @@
     "csv-parse": "7.0.3",
     "jszip": "3.10.2",
     "lucide": "1.83.0",
+    "nodemailer": "10.6.1",
     "superdoc": "1.46.3",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yjs": "13.6.33"

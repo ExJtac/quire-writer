@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { preview } from 'vite';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
+import { startEmailFixture } from './fixtures/email-server.ts';
 
 const host = '127.0.0.1';
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
@@ -382,4 +385,24 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click('#word-password-unlock');
   await expect.poll(() => read('#doc-name', 'value'), { timeout: 40_000 }).toBe('Protected sample');
   await expect.poll(() => read(page)).toContain('Quire password test document');
+
+  const receipts = await mkdtemp(join(tmpdir(), 'quire-safari-email-'));
+  t.after(() => rm(receipts, { recursive: true, force: true }));
+  const relay = await startEmailFixture(receipts, origin);
+  t.after(() => relay.close());
+  await click('.quick-menu summary');
+  await click('[data-action="mail-merge"]');
+  await supplyFile('#merge-source', 'email.csv', 'text/csv', Buffer.from('Name,Email\nAda,ada@example.test').toString('base64'));
+  await click('#merge-email > summary');
+  await execute(() => { document.querySelector('#email-subject').value = 'Note for {{Name}}'; });
+  await click('#email-prepare');
+  await expect.poll(() => read('#email-body-preview')).toContain('Quire password test document');
+  await execute((endpoint, token) => {
+    document.querySelector('#email-relay').value = endpoint;
+    document.querySelector('#email-token').value = token;
+  }, relay.endpoint, relay.token);
+  await click('#email-send');
+  await expect.poll(() => read('#email-progress')).toContain('1 accepted');
+  assert.deepEqual(relay.received.map(({ recipients }) => recipients), [['ada@example.test']]);
+  assert.match(relay.received[0].raw, /Subject: Note for Ada/);
 });

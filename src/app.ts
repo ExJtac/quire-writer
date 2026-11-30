@@ -981,6 +981,11 @@ function onAction(action: string, button?: HTMLButtonElement): void {
             const envelope = await mailingEnvelopes(layout, contents, source, output);
             return saveFile(envelope.name, envelope.file, envelope.kind);
           },
+          prepareEmail: async (recipients, destination, mapping, ask) => {
+            const draft = await engine.export({ commentsType: 'external', triggerDownload: false });
+            const template = destination.attachDocument ? await withAttachments(session, draft) : draft;
+            return (await mergeDocuments(template, session.name, recipients, destination, mapping, ask)).messages;
+          },
         });
       }
       break;

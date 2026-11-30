@@ -7,6 +7,7 @@ import { _electron, expect } from '@playwright/test';
 import JSZip from 'jszip';
 import { CFB } from 'xlsx';
 import { startServer, stopServer } from './fixtures/collaboration-server.ts';
+import { startEmailFixture } from './fixtures/email-server.ts';
 import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook.ts';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project.ts';
 
@@ -471,6 +472,37 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
     await expect(page.locator('#save-label')).toHaveText('Saved on this device');
   } finally {
     await closeApplication(application);
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('desktop reviews and sends an email through a loopback SMTP relay', { timeout: 45_000 }, async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-email-'));
+  let relay;
+  let application;
+  try {
+    relay = await startEmailFixture(join(temp, 'receipts'), 'quire://app');
+    application = await launchApplication(join(temp, 'profile'));
+    const page = await readyWindow(application);
+    await page.locator('.quick-menu summary').click();
+    await page.getByRole('button', { name: 'Mail merge…', exact: true }).click();
+    const merge = page.getByRole('dialog', { name: 'Mail merge' });
+    await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+      name: 'contacts.csv', mimeType: 'text/csv', buffer: Buffer.from('Name,Email\nNina,nina@example.test'),
+    });
+    await merge.getByText('Email merge', { exact: true }).click();
+    await merge.getByLabel('Subject', { exact: true }).fill('Welcome {{Name}}');
+    await merge.getByRole('button', { name: 'Prepare emails' }).click();
+    await expect(merge.getByLabel('Email message preview')).toContainText('Welcome to Quire');
+    await merge.getByLabel('Relay send endpoint').fill(relay.endpoint);
+    await merge.getByLabel('Relay access token').fill(relay.token);
+    await merge.getByRole('button', { name: 'Send prepared emails' }).click();
+    await expect(merge.locator('#email-progress')).toContainText('1 accepted');
+    assert.deepEqual(relay.received.map(({ recipients }) => recipients), [['nina@example.test']]);
+    assert.match(relay.received[0].raw, /Subject: Welcome Nina/);
+  } finally {
+    await closeApplication(application);
+    await relay?.close();
     await rm(temp, { recursive: true, force: true });
   }
 });

@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import JSZip from 'jszip';
 import { CFB, utils as excel, write as writeWorkbook } from 'xlsx';
 import { decompressVba } from '../src/vba-compression';
 import { excelMime, recipientWorkbookFixture } from './fixtures/recipient-workbook';
 import { macroDocumentMime, signedVbaFixture } from './fixtures/vba-project';
+import { startEmailFixture } from './fixtures/email-server';
 
 const mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const dotxMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.template';
@@ -928,6 +931,74 @@ test('groups recipients in an imported Word label table using Next and Next If',
       (entry) => Array.from(entry[1].matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g), (text) => text[1]).join(''));
   }));
   expect(labels).toEqual([['Ada1', '', ''], ['Ben2', 'Cam3', 'Dan4'], ['Eli5', '', '']]);
+});
+
+test('reviews personalized emails and sends each through an authenticated SMTP relay', async ({ page, baseURL, request }) => {
+  test.setTimeout(60_000);
+  const storage = await mkdtemp(join(tmpdir(), 'quire-test-relay-'));
+  let relay: Awaited<ReturnType<typeof startEmailFixture>> | undefined;
+  try {
+    relay = await startEmailFixture(storage, baseURL!);
+    await openWorkspace(page);
+    await blankDocument(page, 'Schedules');
+    await page.keyboard.insertText('Hello ');
+    let merge = await openMailMerge(page);
+    await merge.getByLabel('Recipients (CSV or Excel)').setInputFiles({
+      name: 'emails.csv', mimeType: 'text/csv',
+      buffer: Buffer.from('Name,Email,Group\nAda,ada@example.test,Send\nLin,lin@example.test,Send\nCris,refused@example.test,Send\nTest,invalid,Skip'),
+    });
+    await merge.getByRole('button', { name: 'Insert field', exact: true }).click();
+    await expect(editable(page)).toContainText('«Name»');
+    merge = await openMailMerge(page);
+    await merge.getByText('Email merge', { exact: true }).click();
+    await merge.getByLabel('Subject', { exact: true }).fill('Schedule {{Name}}');
+    const prepare = merge.getByRole('button', { name: 'Prepare emails' });
+    await prepare.click();
+    await expect(merge.locator('#merge-status')).toHaveText('Recipient 4 needs one valid email address.');
+    expect(relay.received).toHaveLength(0);
+    await merge.getByText('Filter and sort recipients', { exact: true }).click();
+    await merge.getByRole('combobox', { name: 'Filter column', exact: true }).selectOption('Group');
+    await merge.getByLabel('Contains', { exact: true }).fill('Send');
+    await merge.getByLabel('Attach the personalized Word document').check();
+    await prepare.click();
+    await expect(merge.getByLabel('Email message preview')).toContainText('Hello Ada');
+    await expect(merge.locator('#email-progress')).toContainText('3 prepared');
+    expect(relay.received).toHaveLength(0);
+    const payloads: string[] = [];
+    page.on('request', (sent) => {
+      if (sent.url() === relay?.endpoint && sent.method() === 'POST') payloads.push(sent.postData()!);
+    });
+    await merge.getByLabel('Relay send endpoint').fill(relay.endpoint);
+    await merge.getByLabel('Relay access token').fill(relay.token);
+    await merge.getByRole('button', { name: 'Send prepared emails' }).click();
+    await expect(merge.locator('#email-progress')).toHaveText('3 prepared · 2 accepted · 1 rejected · 0 unconfirmed');
+    expect(relay.received.map(({ recipients }) => recipients)).toEqual([['ada@example.test'], ['lin@example.test']]);
+    for (const [index, recipient] of ['Ada', 'Lin'].entries()) {
+      const mime = relay.received[index].raw;
+      expect(mime).toContain('Subject: Schedule ' + recipient);
+      expect(mime).toContain('Hello ' + recipient);
+      expect(mime).toContain('Content-Type: text/html');
+      const document = /Content-Disposition: attachment;[^\r\n]+\r\n\r\n([A-Za-z0-9+/=\r\n]+)\r\n--/.exec(mime)?.[1];
+      expect(document).toBeDefined();
+      const docx = await JSZip.loadAsync(Buffer.from(document!, 'base64'));
+      const xml = await docx.file('word/document.xml')!.async('string');
+      expect(xml).toContain('>' + recipient + '</w:t>');
+      expect(xml).not.toContain('MERGEFIELD');
+    }
+    expect(payloads).toHaveLength(3);
+    await relay.restart();
+    const data = JSON.parse(payloads[0]);
+    const authorization = 'Bearer ' + relay.token;
+    expect((await request.post(relay.endpoint, { data })).status()).toBe(401);
+    const receipt = await request.post(relay.endpoint, { headers: { authorization }, data });
+    expect(await receipt.json()).toEqual({ state: 'accepted' });
+    expect((await request.post(relay.endpoint, { headers: { authorization }, data: { ...data, subject: 'Changed subject' } })).status()).toBe(409);
+    expect((await request.post(relay.endpoint, { headers: { authorization, Origin: 'https://untrusted.example.test' }, data })).status()).toBe(403);
+    expect(relay.received).toHaveLength(2);
+  } finally {
+    await relay?.close();
+    await rm(storage, { recursive: true, force: true });
+  }
 });
 
 test('authors a native Word barcode field and embeds only each recipient’s barcode in the merged DOCX', async ({ page }, info) => {

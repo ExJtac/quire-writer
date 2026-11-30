@@ -10,6 +10,8 @@ import { correspondenceInstruction, parseCorrespondence, renderCorrespondence, t
 } from './merge-correspondence';
 import { directoryBody, drawingIdAllocator, setDirectoryTemplate, type DirectoryDestination } from './merge-directory';
 import { barcodeImages, barcodeInstruction, parseBarcode, type BarcodeField, type BarcodeInsertion, type BarcodeValue } from './merge-barcode';
+import { emailHeaders, emailMessage, type EmailDestination } from './merge-email';
+import type { EmailMessage } from './merge-email-contract';
 import { matchMergeColumns, readMergeMapping, wordMergeField, wordMergeFields, type MergeMapping, type WordMergeField } from './merge-mapping';
 import { declaredBookmark, parseAssignment, parsePrompt, parseReference, promptFieldInstruction, referencedBookmark,
   type BookmarkAssignment, type BookmarkReference, type PromptField, type PromptInsertion, type RequestMergeAnswer,
@@ -622,9 +624,18 @@ async function planDocument(
   return { next, document: { first, firstBookmarks, body, sequence: nextSequence } };
 }
 
+type WordMergeResult = { file: Blob; name: string; kind: 'docx' | 'dotx' | 'zip' };
+type EmailMergeResult = { kind: 'email'; messages: EmailMessage[] };
+
+export function mergeDocuments(template: Blob, title: string, recipients: Recipients, destination: EmailDestination,
+  columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer): Promise<EmailMergeResult>;
+export function mergeDocuments(template: Blob, title: string, recipients: Recipients, destination?: MergeDestination,
+  columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer): Promise<WordMergeResult>;
 export async function mergeDocuments(
-  template: Blob, title: string, recipients: Recipients, destination?: MergeDestination, columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer,
-): Promise<{ file: Blob; name: string; kind: 'docx' | 'dotx' | 'zip' }> {
+  template: Blob, title: string, recipients: Recipients, destination?: MergeDestination | EmailDestination,
+  columnMatches?: MergeMapping, requestAnswer?: RequestMergeAnswer,
+): Promise<WordMergeResult | EmailMergeResult> {
+  const email = typeof destination === 'object' && destination.kind === 'email' ? destination : undefined;
   const zip = await JSZip.loadAsync(await template.arrayBuffer());
   keepPackagedMediaUncompressed(zip);
   const manifest = await readManifest(zip);
@@ -669,7 +680,7 @@ export async function mergeDocuments(
     return fields.length ? [{ path, xml, fields, main }] : [];
   });
   if (removedRecipients) writeXml(zip, manifestPath, manifest);
-  if (!stories.length) throw new Error('Insert at least one merge field in the template.');
+  if (!stories.length && !email) throw new Error('Insert at least one merge field in the template.');
   const missing = new Set(stories.flatMap(({ fields }) => fields.flatMap(({ program }) => columnsFor(program)))
     .filter((name) => !recipients.columns.includes(name)));
   if (missing.size) {
@@ -682,7 +693,7 @@ export async function mergeDocuments(
   const mapping = matchMergeColumns(recipients.columns, { ...wordMapping, ...columnMatches });
   const rules = new Set(main?.fields.map(({ program }) => program.kind));
   if (rules.has('NEXT') && rules.has('SKIPIF')) throw new Error('Use Next record and Skip record if in separate merge templates.');
-  if (typeof destination === 'object' && !main?.fields.some(({ program }) => !isRecordRule(program))) {
+  if (typeof destination === 'object' && !email && !main?.fields.some(({ program }) => !isRecordRule(program))) {
     throw new Error('Insert a directory merge field in the main document body.');
   }
   if (typeof destination === 'object' && destination.kind === 'directory-template') {
@@ -706,20 +717,23 @@ export async function mergeDocuments(
     return answer;
   };
 
-  async function build(plan: MergeDocumentPlan): Promise<ArrayBuffer> {
+  async function build(plan: MergeDocumentPlan) {
     // Each recipient's Word package owns its document XML, barcode images and relationships.
     const output = new JSZip();
     Object.assign(output.files, zip.files);
     const outputTypes = manifest.cloneNode(true) as Document;
     const barcodes = barcodeImages(output, outputTypes, drawingIdAllocator(sources.map(({ xml }) => xml)));
     // Evaluate body prompts before any headers or footers that refer to the answers.
-    if (main) writeXml(output, main.path, await mergeStory(main, plan, ask, barcodes.draw));
+    const body = main ? await mergeStory(main, plan, ask, barcodes.draw) : sources.find((story) => story.main)?.xml;
+    if (email && !email.attachDocument) return { body };
+    if (main && body) writeXml(output, main.path, body);
     for (const story of stories) {
       if (story !== main) writeXml(output, story.path, await mergeStory(story, plan, ask, barcodes.draw));
     }
     barcodes.finish();
     writeXml(output, manifestPath, outputTypes);
-    return output.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+    const bytes = await output.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
+    return { bytes, body };
   }
   const nameForRow = (index: number) => archiveName(documentName(title).slice(0, 120) + ' - ' + (index + 1), '.docx');
   if (typeof destination === 'object' && destination.kind === 'directory') {
@@ -755,11 +769,16 @@ export async function mergeDocuments(
     if (!recipients.rows[destination]) throw new Error('Choose a recipient from the preview.');
     const { document } = await planDocument(recipients, mapping, destination, 1, main, hasOtherStories, ask);
     if (!document) throw new Error('The template’s record rules produce no document for the selected recipient.');
-    return { kind: 'docx', name: nameForRow(destination), file: new Blob([await build(document)], { type: DOCX }) };
+    return { kind: 'docx', name: nameForRow(destination), file: new Blob([(await build(document)).bytes!], { type: DOCX }) };
   }
   const batchLimit = 'A batch can contain up to 500 documents. Filter the list or split the recipient source.';
   if (recipients.rows.length > 500 && !main?.fields.some(({ program }) => isRecordRule(program))) throw new Error(batchLimit);
-  const archive = new JSZip();
+  if (email && (rules.has('NEXT') || rules.has('NEXTIF'))) {
+    throw new Error('Email merge keeps each message within one recipient record. Remove Next record rules from this template.');
+  }
+  const headers = email && emailHeaders(email, recipients.columns);
+  const archive = email ? undefined : new JSZip();
+  const messages: EmailMessage[] = [];
   let total = 0;
   let count = 0;
   let sequence = 1;
@@ -770,12 +789,21 @@ export async function mergeDocuments(
     if (!plan.document) continue;
     if (++count > 500) throw new Error(batchLimit);
     sequence = plan.document.sequence;
-    const document = await build(plan.document);
-    total += document.byteLength;
+    const header = headers && headers(recipients.rows[start], start);
+    const { bytes, body } = await build(plan.document);
+    if (email && header) {
+      if (!body) throw new Error('The Word template has no email message body.');
+      const message = emailMessage(body, header, email, bytes ? { name: nameForRow(start), bytes } : undefined);
+      messages.push(message);
+      total += 3 * (message.text.length + (message.html?.length ?? 0));
+    } else {
+      archive!.file(nameForRow(start), bytes!);
+    }
+    total += bytes?.byteLength ?? 0;
     if (total > maxBatchSize) throw new Error('This batch exceeds 200 MB. Filter the list or split the recipient source.');
-    archive.file(nameForRow(start), document);
   }
   if (!count) throw new Error('The template’s record rules produce no documents for these recipients.');
-  const file = await archive.generateAsync({ type: 'blob', mimeType: 'application/zip' });
+  if (email) return { kind: 'email', messages };
+  const file = await archive!.generateAsync({ type: 'blob', mimeType: 'application/zip' });
   return { kind: 'zip', name: archiveName(documentName(title).slice(0, 120) + ' - merged', '.zip'), file };
 }

@@ -178,6 +178,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 .dialog-hint { font-size: 13px; }
 .dialog-hint:empty { display: none; }
 .dialog-hint.error { color: var(--danger, #a52d3b); }
+#email-body-preview { max-height: 14rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .attachment-dialog { width: min(780px, 94vw); max-height: 90dvh; }
 .attachment-toolbar { margin-bottom: 15px; }
 .attachment-layout { display: grid; grid-template-columns: minmax(165px, 0.8fr) minmax(0, 1.6fr); gap: 22px; }
