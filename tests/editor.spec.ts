@@ -1130,6 +1130,19 @@ test('authors and merges retail, shipping, and postal Word barcode fields', asyn
   expect(encoded[3]).toEqual(encoded[6]); // JAN-13 is the same symbol as EAN-13.
   expect(encoded[5]).toEqual(encoded[7]);
   expect(encoded[8]).toEqual(encoded[9]);
+  const postalBars = await page.evaluate(async (bytes) => {
+    const image = await createImageBitmap(new Blob([Uint8Array.from(bytes)], { type: 'image/png' }));
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, Math.floor(image.height / 2), image.width, 1);
+    return Array.from({ length: image.width }, (_, x) => x).filter((x) => data[4 * x] < 128 && (x === 0 || data[4 * (x - 1)] >= 128)).length;
+  }, [...encoded[10]]);
+  // This address has check digit zero. Both guards use two bars and all 21
+  // postal and check characters use three bars each.
+  expect(postalBars).toBe(67);
 });
 
 test('authors a Word directory template and merges a sorted recipient range into one document', async ({ page }, info) => {

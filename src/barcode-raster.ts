@@ -10,7 +10,7 @@ const pixelToEmu = 914400 / 300;
 
 export async function renderBarcode({ field, data, recipient }: BarcodeValue) {
   const { code, options, column } = field;
-  const dotScale = 4;
+  const dotScale = code === 'JPPOST' ? 8 : 4;
   const isQr = code === 'QR';
   let canvas = document.createElement('canvas');
   const invalid = () => new Error(`Recipient ${recipient} needs a valid ${barcodeTypes[code]} value in “${column}”.`);
@@ -22,7 +22,10 @@ export async function renderBarcode({ field, data, recipient }: BarcodeValue) {
   }
   if (code === 'UPCE' && /^\d{6}$/.test(text)) text = '0' + text;
   if (code === 'NW7' && options.startStop && /^[\d$+./:\-]+$/.test(text)) text = 'A' + text + 'A';
-  const height = options.height ?? (code === 'CODE39' || code === 'CODE128' ? 510 : undefined);
+  if (code === 'JPPOST' && !/^\d{7}[\dA-Z-]*$/.test(text)) throw invalid();
+  const defaultHeight = (code === 'CODE39' || code === 'CODE128') ? 510 : undefined;
+  // About 3.5 mm leaves room for raster rounding within the 10-point postal range.
+  const height = options.height ?? (code === 'JPPOST' ? 200 : defaultHeight);
   try {
     const settings = {
       bcid: '', text, scale: dotScale, padding: isQr ? 4 : 12,

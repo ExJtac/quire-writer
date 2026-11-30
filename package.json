@@ -24,7 +24,7 @@
     "desktop": "npm run build && electron .",
     "package": "npm run build && electron-builder --publish never",
     "desktop:install": "install-electron",
-    "postinstall": "node scripts/patch-superdoc.mjs"
+    "postinstall": "node scripts/patch-superdoc.mjs && node scripts/patch-bwip.mjs"
   },
   "dependencies": {
     "@bwip-js/browser": "4.11.4",
