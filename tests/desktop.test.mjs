@@ -202,7 +202,7 @@ test('desktop saves DOCX, attachments, and a merged ZIP through the native bridg
     await expect.poll(() => video.evaluate((player) => player.currentTime)).toBeGreaterThan(0.05);
 
     await attachments.getByRole('button', { name: 'Insert media link', exact: true }).click();
-    await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').click();
+    await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').last().click();
     const inlineVideo = page.locator('#document-media-player video');
     await expect.poll(() => inlineVideo.evaluate((player) => player.videoWidth)).toBe(48);
     await inlineVideo.evaluate((player) => { player.muted = true; void player.play(); });

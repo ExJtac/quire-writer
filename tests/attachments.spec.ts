@@ -125,11 +125,14 @@ test('plays media from a body link and preserves it when reopening the Word file
   await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
   await panel.getByRole('button', { name: 'Insert media link' }).click();
   await expect(panel).toBeHidden();
-  const link = page.locator(mediaLink);
-  await expect(link).toHaveText('Play ' + clipName);
-  const href = await link.getAttribute('href');
+  const links = page.locator(mediaLink);
+  // The visual layout can paint one Word hyperlink as several runs.
+  await expect.poll(async () => (await links.allTextContents()).join('')).toBe('Play ' + clipName);
+  const href = await links.first().getAttribute('href');
   expect(href).toMatch(/^https:\/\/quire\.invalid\/attachment\/[0-9a-f-]+$/);
-  await link.click();
+  expect(await links.evaluateAll((fragments) => [...new Set(fragments.map((link) => link.getAttribute('href')))])).toEqual([href]);
+  expect(await links.evaluateAll((fragments) => [...new Set(fragments.map((link) => link.getAttribute('target')))])).toEqual(['_self']);
+  await links.last().click();
   await expect(player).toBeVisible();
   const video = player.locator('video');
   await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(48);
@@ -163,7 +166,7 @@ test('plays media from a body link and preserves it when reopening the Word file
     await received.locator('#file-input').setInputFiles(path);
     await expect(received.getByRole('textbox', { name: 'Document name' })).toHaveValue('linked-media');
     await received.getByLabel('Document mode').selectOption('viewing');
-    await received.locator(mediaLink).press('Enter');
+    await received.locator(mediaLink).first().press('Enter');
     const restored = received.getByRole('region', { name: 'Document media' });
     await expect.poll(() => restored.locator('video').evaluate((element: HTMLVideoElement) => element.videoWidth)).toBe(48);
     await received.keyboard.press('Escape');
@@ -174,7 +177,7 @@ test('plays media from a body link and preserves it when reopening the Word file
     await receivedAttachments.getByRole('button', { name: 'Remove attachment' }).click();
     await expect(receivedAttachments.locator('#attachment-status')).toHaveText('Attachment removed.');
     await receivedAttachments.getByRole('button', { name: 'Done', exact: true }).click();
-    await received.locator(mediaLink).click();
+    await received.locator(mediaLink).last().click();
     await expect(restored.getByRole('status')).toHaveText('The media attachment is unavailable in this document.');
     expect(receiver.pages()).toHaveLength(1);
   } finally {
@@ -208,7 +211,7 @@ test('plays a WAV attachment from its document link', async ({ page }) => {
   await panel.getByLabel('Select attachments').setInputFiles({ name: 'Audio.wav', mimeType: 'audio/wav', buffer: wav });
   await expect(panel.locator('#attachment-status')).toHaveText('Attachment added.');
   await panel.getByRole('button', { name: 'Insert media link' }).click();
-  await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').click();
+  await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').last().click();
   const audio = page.getByRole('region', { name: 'Document media' }).locator('audio');
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration)).toBe(1);
   await audio.evaluate((element: HTMLAudioElement) => { element.muted = true; void element.play(); });

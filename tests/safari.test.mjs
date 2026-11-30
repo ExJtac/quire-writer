@@ -236,7 +236,8 @@ test(scenario, { timeout: 120_000 }, async (t) => {
     await expect.poll(() => read('#attachment-status')).toBe('Attachment added.');
     await click('#attachment-insert-media');
     const link = `${page} a[href^="https://quire.invalid/attachment/"]`;
-    await expect.poll(() => read(link)).toBe('Play Briefing.webm');
+    await expect.poll(() => execute((selector) => Array.from(document.querySelectorAll(selector),
+      (fragment) => fragment.textContent).join(''), link)).toBe('Play Briefing.webm');
     await click(link);
     await expect.poll(() => read('#document-media-player video', 'videoWidth'),
       { timeout: 12_000, message: 'Safari should load the linked video in the document' }).toBe(48);

@@ -194,7 +194,7 @@ export function prepareMediaLink(engine: SuperDoc): (href: string, label: string
     const result = editor.doc.hyperlinks.insert({
       target: { kind: 'text', ...point },
       text: label,
-      link: { destination: { href } },
+      link: { destination: { href }, target: '_self' },
     });
     if (!result.success) throw new Error(result.failure.message);
   };

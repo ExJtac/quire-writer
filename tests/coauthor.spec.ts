@@ -352,9 +352,10 @@ test('shares attachments live, keeps original bytes, and reconnects after the se
     await expect(owner).toBeHidden();
     await panel.getByRole('button', { name: 'Done', exact: true }).click();
     const peerMedia = peer.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]');
-    await expect(peerMedia).toHaveText('Play Room tour.webm');
+    await expect.poll(async () => (await peerMedia.allTextContents()).join('')).toBe('Play Room tour.webm');
+    expect(await peerMedia.evaluateAll((fragments) => new Set(fragments.map((link) => link.getAttribute('href'))).size)).toBe(1);
     await peer.getByLabel('Document mode').selectOption('viewing');
-    await peerMedia.click();
+    await peerMedia.last().click();
     await expect.poll(() => peer.locator('#document-media-player video').evaluate((player: HTMLVideoElement) => player.videoWidth)).toBe(48);
     await peer.getByRole('button', { name: 'Close player', exact: true }).click();
     await peer.getByLabel('Document mode').selectOption('editing');
