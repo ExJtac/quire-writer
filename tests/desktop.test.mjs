@@ -349,7 +349,7 @@ test('desktop merges an Excel named range into recipient, directory, and barcode
   }
 });
 
-test('desktop opens a password-protected Word file and saves an editable copy', { timeout: 45_000 }, async () => {
+test('desktop opens and saves password-protected Word documents through native dialogs', { timeout: 75_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-password-'));
   let application;
   try {
@@ -371,6 +371,23 @@ test('desktop opens a password-protected Word file and saves an editable copy', 
     await expect(page.locator('#notice')).toHaveText('Saved Protected desktop.docx');
     const docx = await JSZip.loadAsync(await readFile(destination));
     assert.match(await docx.file('word/document.xml').async('string'), /Quire password test document/);
+    const protectedDestination = join(temp, 'New protection.docx');
+    await application.evaluate(({ dialog }, filePath) => {
+      dialog.showSaveDialog = async () => ({ filePath, canceled: false });
+    }, protectedDestination);
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: 'Save password-protected DOCX…', exact: true }).click();
+    const save = page.getByRole('dialog', { name: 'Save password-protected DOCX' });
+    await save.getByLabel('Password', { exact: true }).fill('New desktop password');
+    await save.getByLabel('Confirm password').fill('New desktop password');
+    await save.getByRole('button', { name: 'Save protected copy' }).click();
+    await expect(page.locator('#notice')).toHaveText('Saved Protected desktop.docx', { timeout: 25_000 });
+    assert.deepEqual((await readFile(protectedDestination)).subarray(0, 8), Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+    await page.locator('#file-input').setInputFiles(protectedDestination);
+    await dialog.getByLabel('Document password').fill('New desktop password');
+    await dialog.getByRole('button', { name: 'Open protected file' }).click();
+    await expect(page.locator('#doc-name')).toHaveValue('New protection', { timeout: 25_000 });
+    await expect(page.locator('.document-editor:not(.staging)')).toContainText('Quire password test document');
   } finally {
     await closeApplication(application);
     await rm(temp, { recursive: true, force: true });

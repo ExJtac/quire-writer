@@ -249,13 +249,14 @@ test(scenario, { timeout: 120_000 }, async (t) => {
       );
     }, { capture: true });
   });
-  async function wordDownload(expectedName) {
-    await expect.poll(() => execute(() => window.savedWordCopy?.name)).toBe(expectedName);
+  async function downloadBytes(expectedName, timeout) {
+    await expect.poll(() => execute(() => window.savedWordCopy?.name), { timeout }).toBe(expectedName);
     await expect.poll(() => execute(() => Boolean(window.savedWordCopy?.bytes || window.savedWordCopy?.error))).toBe(true);
     const { bytes, error } = await execute(() => window.savedWordCopy);
     assert(Array.isArray(bytes), `Could not read the Word export: ${error}`);
-    return JSZip.loadAsync(Uint8Array.from(bytes));
+    return Uint8Array.from(bytes);
   }
+  const wordDownload = async (name) => JSZip.loadAsync(await downloadBytes(name));
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
   await click('#merge-one');
@@ -399,6 +400,23 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await execute(() => { document.querySelector('#word-password-value').value = 'Quire fixture 2026!'; });
   await click('#word-password-unlock');
   await expect.poll(() => read('#doc-name', 'value'), { timeout: 40_000 }).toBe('Protected sample');
+  await expect.poll(() => read(page)).toContain('Quire password test document');
+  await click('#file-menu summary');
+  await click('[data-action="save-protected"]');
+  await execute(() => {
+    document.querySelector('#word-protect-password').value = 'New Safari password';
+    document.querySelector('#word-protect-confirm').value = 'New Safari password';
+    window.savedWordCopy = undefined;
+  });
+  await click('#word-protect button[type="submit"]');
+  const protectedCopy = Buffer.from(await downloadBytes('Protected sample.docx', 30_000));
+  assert.deepEqual(protectedCopy.subarray(0, 8), Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+  await supplyFile('#file-input', 'Protected readback.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    protectedCopy.toString('base64'));
+  await expect.poll(() => read('#word-password-name')).toBe('Protected readback.docx');
+  await execute(() => { document.querySelector('#word-password-value').value = 'New Safari password'; });
+  await click('#word-password-unlock');
+  await expect.poll(() => read('#doc-name', 'value'), { timeout: 40_000 }).toBe('Protected readback');
   await expect.poll(() => read(page)).toContain('Quire password test document');
 
   const receipts = await mkdtemp(join(tmpdir(), 'quire-safari-email-'));

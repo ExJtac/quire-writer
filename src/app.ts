@@ -25,7 +25,7 @@ import {
 } from './storage';
 import { bindTemplates, templateMarkup } from './template-controls';
 import { bindVbaInspector, vbaMarkup } from './vba-controls';
-import { bindWordPassword, wordPasswordMarkup } from './word-password';
+import { bindProtectWord, bindWordPassword, protectWord, protectWordMarkup, wordPasswordMarkup } from './word-password';
 
 declare global {
   interface Window {
@@ -60,6 +60,7 @@ app.innerHTML = `
           <button data-action="templates"><i data-lucide="file-text"></i>Templates…</button>
           <button data-action="open"><i data-lucide="folder-open"></i>Open Word file…</button>
           <button data-action="download"><i data-lucide="download"></i>Save DOCX as…</button>
+          <button data-action="save-protected">Save password-protected DOCX…</button>
           <button data-action="save-macro" id="save-macro-action" hidden>Save DOCM with VBA…</button>
           <button data-action="save-template">Save Word template (.dotx)…</button>
           <button data-action="save-macro-template" id="save-macro-template-action" hidden>Save Word template with VBA (.dotm)…</button>
@@ -191,6 +192,7 @@ app.innerHTML = `
   ${templateMarkup}
   ${vbaMarkup}
   ${wordPasswordMarkup}
+  ${protectWordMarkup}
   <footer class="status-bar">
     <div class="document-stats"><span id="pages">Page —</span><span id="words">— words</span></div>
     <span class="notice" id="notice" role="status"></span>
@@ -531,6 +533,17 @@ async function saveCopy(): Promise<void> {
   const filename = downloadName(nameInput.value);
   const blob = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
   await saveFile(filename, await withAttachments(session, blob), 'docx');
+}
+
+async function saveProtectedCopy(): Promise<void> {
+  const session = current;
+  if (!session) return;
+  const password = await requestExportPassword();
+  if (password === undefined) return;
+  tell('Encrypting the Word copy…');
+  const blob = await session.view.engine.export({ commentsType: 'external', triggerDownload: false });
+  const protectedCopy = await protectWord(await withAttachments(session, blob), password);
+  if (!await saveFile(downloadName(session.name), protectedCopy, 'docx')) tell('');
 }
 
 async function saveLegacyCopy(format: LegacyWordFormat): Promise<void> {
@@ -885,6 +898,9 @@ function onAction(action: string, button?: HTMLButtonElement): void {
     case 'download':
       void work(saveCopy);
       break;
+    case 'save-protected':
+      void work(saveProtectedCopy);
+      break;
     case 'save-legacy':
       void work(() => saveLegacyCopy('doc'));
       break;
@@ -1137,6 +1153,7 @@ annotationDialog.addEventListener('close', () => {
 });
 
 const unlockWordFile = bindWordPassword(document.querySelector<HTMLDialogElement>('#word-password')!);
+const requestExportPassword = bindProtectWord(document.querySelector<HTMLDialogElement>('#word-protect')!);
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
   fileInput.value = '';

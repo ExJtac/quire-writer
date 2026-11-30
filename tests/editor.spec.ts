@@ -1562,6 +1562,68 @@ test('opens a password-protected Word file locally and keeps the current draft w
   expect(await output.file('word/document.xml')!.async('string')).toContain('Quire password test document');
 });
 
+test('saves an authenticated password-protected DOCX and reopens the complete copy', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await openWorkspace(page);
+  await blankDocument(page, 'Confidential brief');
+  await page.keyboard.insertText('Only the intended reader can unlock this brief.');
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
+  const attachments = page.getByRole('dialog', { name: 'Document attachments' });
+  const note = Buffer.from('Keep this attachment alongside the brief.');
+  await attachments.getByLabel('Select attachments').setInputFiles({ name: 'Notes.txt', mimeType: 'text/plain', buffer: note });
+  await expect(attachments.locator('#attachment-status')).toHaveText('Attachment added.');
+  await attachments.getByRole('button', { name: 'Done', exact: true }).click();
+
+  const password = 'Chèvre 🔐 Example!';
+  const save = page.getByRole('dialog', { name: 'Save password-protected DOCX' });
+  await page.locator('#file-menu summary').click();
+  await page.getByRole('button', { name: 'Save password-protected DOCX…', exact: true }).click();
+  await save.getByLabel('Password', { exact: true }).fill(password);
+  await save.getByLabel('Confirm password').fill('A different password');
+  await save.getByRole('button', { name: 'Save protected copy' }).click();
+  await expect(save.getByRole('status')).toHaveText('The passwords do not match.');
+  await save.getByLabel('Confirm password').fill(password);
+  const download = page.waitForEvent('download');
+  await save.getByRole('button', { name: 'Save protected copy' }).click();
+  const encrypted = await download;
+  expect(['Confidential brief.docx', 'Confidential_brief.docx']).toContain(encrypted.suggestedFilename());
+  await expect(page.locator('#word-protect-password')).toHaveValue('');
+  await expect(page.locator('#word-protect-confirm')).toHaveValue('');
+  // The encrypted Office file is a compound container. Only the decrypted
+  // OOXML export belongs in the ZIP package inspection suite.
+  const path = info.outputPath('password-protected-office.bin');
+  await encrypted.saveAs(path);
+  const bytes = await readFile(path);
+  expect(bytes.subarray(0, 8)).toEqual(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+  const storage = CFB.read(bytes, { type: 'buffer' });
+  expect(Buffer.from(CFB.find(storage, '/EncryptionInfo')!.content!).subarray(0, 8)).toEqual(Buffer.from('0400040040000000', 'hex'));
+  expect(CFB.find(storage, '/\u0006DataSpaces/DataSpaceMap')).toBeTruthy();
+
+  const open = page.getByRole('dialog', { name: 'Open password-protected Word file' });
+  await page.locator('#file-input').setInputFiles({ name: 'Protected readback.docx', mimeType, buffer: bytes });
+  const unlock = open.getByLabel('Document password');
+  await unlock.fill('deliberately incorrect');
+  await open.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(open.getByRole('status')).toHaveText('The document password is incorrect.', { timeout: 45_000 });
+  await unlock.fill(password);
+  await open.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(page.locator('#doc-name')).toHaveValue('Protected readback', { timeout: 45_000 });
+  await expect(editable(page)).toContainText('Only the intended reader can unlock this brief.');
+  const readback = await captureDocx(page, info, 'protected-copy-readback.docx');
+  const [payload] = readback.file(/^customXml\/quire-media\/[^/]+\.bin$/);
+  expect(await payload.async('nodebuffer')).toEqual(note);
+
+  const damaged = CFB.find(storage, '/EncryptedPackage')!.content!;
+  damaged[damaged.length - 1] ^= 1;
+  await page.locator('#file-input').setInputFiles({ name: 'Tampered copy.docx', mimeType,
+    buffer: Buffer.from(CFB.write(storage, { type: 'array' })) });
+  await unlock.fill(password);
+  await open.getByRole('button', { name: 'Open protected file' }).click();
+  await expect(page.locator('#notice')).toContainText('could not unlock this Word file', { timeout: 45_000 });
+  await expect(page.locator('#doc-name')).toHaveValue('Protected readback');
+});
+
 test('imports Strict Word documents and templates with their table, footer, measures, and hyperlink', async ({ page }, info) => {
   await openWorkspace(page);
   const template = await captureDocx(page, info, 'strict-template-base.docx');

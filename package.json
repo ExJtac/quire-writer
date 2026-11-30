@@ -1,6 +1,6 @@
 {
   "name": "quire-writer",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "private": true,
   "description": "An open-source local-first word processor",
   "author": "Quire Writer contributors",
