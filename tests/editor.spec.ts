@@ -1789,6 +1789,59 @@ test('keeps a protected VBA project intact and hides its source', async ({ page 
   expect((await saved.file(original.path)!.async('nodebuffer')).equals(original.project)).toBe(true);
 });
 
+test('creates a VBA project, adds a second module after reopening, and saves a macro template', async ({ page }, info) => {
+  await openWorkspace(page);
+  await blankDocument(page, 'VBA authoring');
+  await page.keyboard.insertText('A template with new VBA.');
+  async function project(action: string) {
+    await page.locator('#file-menu summary').click();
+    await page.getByRole('button', { name: action, exact: true }).click();
+    return page.getByRole('dialog', { name: 'VBA project' });
+  }
+  let dialog = await project('Create VBA project…');
+  await dialog.getByRole('button', { name: 'Add standard module', exact: true }).click();
+  await dialog.getByLabel('New module name').fill('WelcomeText');
+  const source = 'Option Explicit\nPublic Function Greeting() As String\n    Greeting = "Hello, reader"\nEnd Function';
+  await dialog.getByRole('textbox', { name: 'Edit module source' }).fill(source);
+  await dialog.getByRole('button', { name: 'Add module', exact: true }).click();
+  await expect(dialog.getByRole('status')).toHaveText('VBA module added to this draft.');
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Attribute VB_Name = "WelcomeText"');
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+  await page.reload();
+  await expect(page.locator('#doc-name')).toHaveValue('VBA authoring');
+  dialog = await project('Inspect VBA project…');
+  await dialog.getByRole('combobox', { name: 'Module' }).selectOption({ label: 'WelcomeText' });
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Hello, reader');
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  const docm = await saveFromFileMenu(page, info, 'Save DOCM with VBA…', 'VBA authoring.docm');
+  const firstPackage = await JSZip.loadAsync(docm);
+  const first = CFB.read(await firstPackage.file('word/vbaProject.bin')!.async('nodebuffer'), { type: 'buffer' });
+  const firstBytes = (path: string) => Buffer.from(CFB.find(first, path).content!);
+  expect(firstBytes('PROJECT').toString()).toContain('Module=WelcomeText\r\n');
+  expect(firstBytes('PROJECTwm').includes(Buffer.from('WelcomeText\0'))).toBe(true);
+  expect(Buffer.from(decompressVba(firstBytes('/VBA/WelcomeText'), 2000)).toString()).toContain(source.replaceAll('\n', '\r\n'));
+  await openFile(page, 'Authored.docm', docm);
+  dialog = await project('Inspect VBA project…');
+  await dialog.getByRole('button', { name: 'Add standard module', exact: true }).click();
+  await dialog.getByLabel('New module name').fill('welcometext');
+  await dialog.getByRole('button', { name: 'Add module', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText('already uses that module');
+  await dialog.getByLabel('New module name').fill('ReportTools');
+  await dialog.getByRole('button', { name: 'Add module', exact: true }).click();
+  await expect(dialog.getByRole('status')).toHaveText('VBA module added to this draft.');
+  await expect(dialog.getByLabel('Module source', { exact: true })).toContainText('Attribute VB_Name = "ReportTools"');
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  const dotm = await saveFromFileMenu(page, info, 'Save Word template with VBA (.dotm)…', 'Authored.dotm');
+  const secondPackage = await JSZip.loadAsync(dotm);
+  const second = CFB.read(await secondPackage.file('word/vbaProject.bin')!.async('nodebuffer'), { type: 'buffer' });
+  const secondBytes = (path: string) => Buffer.from(CFB.find(second, path).content!);
+  expect(secondBytes('PROJECT').toString()).toContain('Module=WelcomeText\r\nModule=ReportTools\r\n');
+  expect(secondBytes('/VBA/WelcomeText')).toEqual(firstBytes('/VBA/WelcomeText'));
+  expect(secondBytes('/VBA/ThisDocument')).toEqual(firstBytes('/VBA/ThisDocument'));
+  expect(secondBytes('PROJECTwm').includes(Buffer.from('ReportTools\0'))).toBe(true);
+});
+
 test('edits VBA source through a local draft and exports DOCM and DOTM with valid module streams', async ({ page }, info) => {
   await openWorkspace(page);
   const template = await captureDocx(page, info, 'vba-edit-body.docx');

@@ -342,6 +342,11 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   });
   await click('#vba-apply');
   await expect.poll(() => read('#vba-status')).toBe('VBA source applied to this draft. Stored signatures were removed.');
+  await click('#vba-add');
+  await execute(() => { document.querySelector('#vba-new-name').value = 'SafariTools'; });
+  await click('#vba-apply');
+  await expect.poll(() => read('#vba-status')).toBe('VBA module added to this draft.');
+  await expect.poll(() => read('#vba-source')).toContain('Attribute VB_Name = "SafariTools"');
   await click('#vba-done');
   await expect.poll(() => read('#save-label')).toBe('Saved on this device');
   await click('#file-menu summary');

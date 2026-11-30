@@ -5,7 +5,7 @@ const { utils } = codepages as unknown as { utils: typeof codepages.cptable.util
 
 type Decoder = (data: Uint8Array) => string;
 export type VbaModuleRecord = {
-  name: string; stream: string; offset: number; offsetField: Uint8Array;
+  name: string; encodedName: Uint8Array; stream: string; offset: number; offsetField: Uint8Array;
   standard: boolean; readOnly: boolean; private: boolean;
 };
 
@@ -20,6 +20,7 @@ class RecordReader {
   }
 
   get remainder(): Uint8Array { return this.bytes.subarray(this.offset); }
+  get position(): number { return this.offset; }
   peek(): number {
     if (this.offset + 2 > this.bytes.length) throw directoryError();
     return this.view.getUint16(this.offset, true);
@@ -84,7 +85,8 @@ function skipReferences(reader: RecordReader): void {
 
 const unicode = new TextDecoder('utf-16le', { fatal: true });
 function readModule(reader: RecordReader, decode: Decoder): VbaModuleRecord {
-  const fallbackName = decode(reader.record(0x19));
+  const encodedName = reader.record(0x19);
+  const fallbackName = decode(encodedName);
   const name = reader.peek() === 0x47 ? unicode.decode(reader.record(0x47)) || fallbackName : fallbackName;
   const fallbackStream = decode(reader.record(0x1a));
   const stream = unicode.decode(reader.record(0x32)) || fallbackStream;
@@ -103,7 +105,46 @@ function readModule(reader: RecordReader, decode: Decoder): VbaModuleRecord {
   if (isPrivate) reader.record(0x28, 0);
   reader.record(0x2b, 0);
   if (!name || !stream || /[\/\\\0]/u.test(stream) || stream === '.' || stream === '..') throw directoryError();
-  return { name, stream, offset, offsetField, standard: type === 0x21, readOnly, private: isPrivate };
+  return { name, encodedName, stream, offset, offsetField, standard: type === 0x21, readOnly, private: isPrivate };
+}
+
+export function vbaBytes(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0));
+  let position = 0;
+  for (const part of parts) {
+    bytes.set(part, position);
+    position += part.length;
+  }
+  return bytes;
+}
+
+const wordBytes = (value: number) => Uint8Array.of(value, value >>> 8);
+const numberBytes = (value: number) => Uint8Array.of(value, value >>> 8, value >>> 16, value >>> 24);
+const record = (id: number, value: Uint8Array = new Uint8Array()) => vbaBytes(wordBytes(id), numberBytes(value.length), value);
+const utf16 = (value: string) => {
+  const result = new Uint8Array(value.length * 2);
+  const view = new DataView(result.buffer);
+  for (let i = 0; i < value.length; i += 1) view.setUint16(i * 2, value.charCodeAt(i), true);
+  return result;
+};
+
+export function vbaModuleBytes(name: string, encoded: Uint8Array, standard: boolean) {
+  const wide = utf16(name);
+  return vbaBytes(record(0x19, encoded), record(0x47, wide), record(0x1a, encoded), record(0x32, wide),
+    record(0x1c), record(0x48), record(0x31, numberBytes(0)), record(0x1e, numberBytes(0)),
+    record(0x2c, wordBytes(0xffff)), record(standard ? 0x21 : 0x22), record(0x2b));
+}
+
+export function vbaNameMap(modules: readonly Pick<VbaModuleRecord, 'name' | 'encodedName'>[]) {
+  return vbaBytes(...modules.map(({ name, encodedName }) => vbaBytes(encodedName, Uint8Array.of(0), utf16(name + '\0'))), wordBytes(0));
+}
+
+export function vbaNewDirectory(projectName: Uint8Array, modules: Uint8Array[]) {
+  // MS-OVBA's PROJECTINFORMATION, empty explicit REFERENCES, PROJECTMODULES and terminator.
+  return vbaBytes(record(0x01, numberBytes(3)), record(0x02, numberBytes(0x409)), record(0x14, numberBytes(0x409)),
+    record(0x03, wordBytes(1252)), record(0x04, projectName), record(0x05), record(0x40), record(0x06), record(0x3d),
+    record(0x07, numberBytes(0)), record(0x08, numberBytes(0)), record(0x09, numberBytes(1)), wordBytes(0), record(0x0c), record(0x3c),
+    record(0x0f, wordBytes(modules.length)), record(0x13, wordBytes(0xffff)), ...modules, record(0x10));
 }
 
 export function readVbaDirectory(bytes: Uint8Array) {
@@ -141,10 +182,16 @@ export function readVbaDirectory(bytes: Uint8Array) {
     reader.record(0x3c);
   }
   skipReferences(reader);
-  const count = decodeWord(reader.record(0x0f, 2));
+  const countField = reader.record(0x0f, 2);
+  const count = decodeWord(countField);
   reader.record(0x13, 2);
   const modules = Array.from({ length: count }, () => readModule(reader, decode));
+  const moduleEnd = reader.position;
   reader.record(0x10, 0);
   if (reader.remainder.length >= 4096 || reader.remainder.some(Boolean)) throw directoryError();
-  return { name, decode, encode, modules, length: bytes.length - reader.remainder.length };
+  return { name, decode, encode, modules, length: reader.position, appendModule(record: Uint8Array) {
+    if (count === 0xffff) throw new Error('The VBA project already contains the maximum number of modules.');
+    countField.set(wordBytes(count + 1));
+    return vbaBytes(bytes.subarray(0, moduleEnd), record, bytes.subarray(moduleEnd, reader.position));
+  } };
 }

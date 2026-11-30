@@ -1,5 +1,5 @@
 import { attachmentName } from './attachment-contract';
-import { replaceVbaSource, type VbaProject } from './macro-word';
+import { newVbaProject, replaceVbaSource, type VbaProject } from './macro-word';
 import { readVba, type VbaInventory } from './vba-inspector';
 
 export const vbaMarkup = `
@@ -8,6 +8,7 @@ export const vbaMarkup = `
       <h2 id="vba-title">VBA project</h2>
       <p id="vba-details" class="dialog-hint" hidden></p>
       <p id="vba-signatures" class="dialog-hint" hidden></p>
+      <div class="merge-control"><button type="button" id="vba-add" hidden>Add standard module</button></div>
       <div class="merge-control" id="vba-module-controls" hidden>
         <label for="vba-module">Module<select id="vba-module"></select></label>
         <button type="button" id="vba-export">Save source text…</button>
@@ -15,6 +16,7 @@ export const vbaMarkup = `
       </div>
       <p id="vba-module-details" class="dialog-hint" hidden></p>
       <pre id="vba-source" aria-label="Module source" tabindex="0" hidden></pre>
+      <label id="vba-new-name-label" for="vba-new-name" hidden>New module name <input id="vba-new-name" type="text" maxlength="31" spellcheck="false"></label>
       <textarea id="vba-source-edit" aria-label="Edit module source" spellcheck="false" autocapitalize="off" wrap="off" hidden></textarea>
       <p id="vba-status" role="status" class="dialog-hint"></p>
       <div class="dialog-actions">
@@ -33,16 +35,20 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
   const moduleDetails = dialog.querySelector<HTMLElement>('#vba-module-details')!;
   const exportButton = dialog.querySelector<HTMLButtonElement>('#vba-export')!;
   const editButton = dialog.querySelector<HTMLButtonElement>('#vba-edit')!;
+  const addButton = dialog.querySelector<HTMLButtonElement>('#vba-add')!;
   const applyButton = dialog.querySelector<HTMLButtonElement>('#vba-apply')!;
   const cancelButton = dialog.querySelector<HTMLButtonElement>('#vba-cancel')!;
   const doneButton = dialog.querySelector<HTMLButtonElement>('#vba-done')!;
   const input = dialog.querySelector<HTMLTextAreaElement>('#vba-source-edit')!;
   const source = dialog.querySelector<HTMLElement>('#vba-source')!;
   const status = dialog.querySelector<HTMLElement>('#vba-status')!;
+  const nameLabel = dialog.querySelector<HTMLElement>('#vba-new-name-label')!;
+  const nameInput = dialog.querySelector<HTMLInputElement>('#vba-new-name')!;
   let current: AbortController | undefined;
   let inventory: VbaInventory | undefined;
   let project: VbaProject | undefined;
-  let apply: ((expected: VbaProject, updated: VbaProject) => void) | undefined;
+  let apply: ((expected: VbaProject | undefined, updated: VbaProject) => void) | undefined;
+  let adding = false;
 
   function notice(message: string, error = false) {
     status.textContent = message;
@@ -68,53 +74,92 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
   }
 
   function finishEdit() {
+    adding = false;
     input.value = '';
-    input.hidden = applyButton.hidden = cancelButton.hidden = true;
+    nameInput.value = '';
+    input.hidden = applyButton.hidden = cancelButton.hidden = nameLabel.hidden = true;
+    addButton.hidden = !apply || (project !== undefined && inventory?.access !== 'visible');
     renderModule();
+  }
+
+  function beginEdit(initialSource: string) {
+    source.hidden = editButton.hidden = addButton.hidden = true;
+    moduleSelect.disabled = exportButton.disabled = true;
+    input.hidden = applyButton.hidden = cancelButton.hidden = false;
+    input.value = initialSource;
+  }
+
+  function renderInventory(selected?: string) {
+    if (!inventory) return;
+    details.textContent = inventory.name;
+    details.hidden = false;
+    renderSignatures();
+    moduleSelect.replaceChildren(...inventory.modules.map((module, index) => new Option(module.name, String(index))));
+    if (selected) moduleSelect.selectedIndex = inventory.modules.findIndex((module) => module.name === selected);
+    controls.hidden = !inventory.modules.length;
+    finishEdit();
   }
 
   editButton.addEventListener('click', () => {
     const module = inventory?.modules[moduleSelect.selectedIndex];
     if (!apply || module?.source === undefined || module.readOnly) return;
-    source.hidden = editButton.hidden = true;
-    moduleSelect.disabled = exportButton.disabled = true;
-    input.hidden = applyButton.hidden = cancelButton.hidden = false;
-    input.value = module.source;
+    beginEdit(module.source);
+    applyButton.textContent = 'Apply source changes';
     notice(signatures.hidden ? 'Keep the VBA Attribute lines unchanged.' : 'Applying source changes removes the stored signatures. Keep the VBA Attribute lines unchanged.');
     input.focus();
   });
+  addButton.addEventListener('click', () => {
+    if (!apply || (project && inventory?.access !== 'visible')) return;
+    adding = true;
+    nameLabel.hidden = false;
+    const used = new Set(inventory?.modules.map(({ name }) => name.toUpperCase()));
+    let index = 1;
+    while (used.has('MODULE' + index)) index += 1;
+    nameInput.value = 'Module' + index;
+    beginEdit('Option Explicit\n');
+    applyButton.textContent = 'Add module';
+    notice(signatures.hidden ? '' : 'Adding a module removes the stored signatures.');
+    nameInput.select();
+    nameInput.focus();
+  });
   cancelButton.addEventListener('click', () => {
+    const focus = adding ? addButton : editButton;
     finishEdit();
-    editButton.focus();
+    focus.focus();
   });
   applyButton.addEventListener('click', async () => {
-    if (!current || !project || !apply || input.hidden) return;
+    if (!current || !apply || input.hidden) return;
     const opening = current;
     const original = project;
     const replace = apply;
     const removedSignatures = !signatures.hidden;
     const active = () => current === opening && dialog.open;
-    applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = true;
-    notice('Applying VBA source changes…');
+    const newName = nameInput.value.trim();
+    const selected = inventory?.modules[moduleSelect.selectedIndex]?.name;
+    applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = nameInput.readOnly = true;
+    notice(adding ? 'Adding the VBA module…' : 'Applying VBA source changes…');
+    const wasAdding = adding;
     try {
-      const updated = await readVba(original.project, opening.signal, { moduleIndex: moduleSelect.selectedIndex, source: input.value });
+      const updated = await readVba(original?.project, opening.signal, wasAdding
+        ? { kind: 'add', name: newName, source: input.value }
+        : { kind: 'edit', moduleIndex: moduleSelect.selectedIndex, source: input.value });
       if (!active()) return;
       if (updated.project) {
-        const next = replaceVbaSource(original, updated.project);
+        const next = original ? replaceVbaSource(original, updated.project) : newVbaProject(updated.project);
         replace(original, next);
         project = next;
       }
       inventory = updated.inventory;
-      renderSignatures();
-      finishEdit();
+      renderInventory(wasAdding ? newName : selected);
       notice(updated.project
-        ? 'VBA source applied to this draft.' + (removedSignatures ? ' Stored signatures were removed.' : '')
+        ? (wasAdding ? 'VBA module added to this draft.' : 'VBA source applied to this draft.') +
+          (removedSignatures ? ' Stored signatures were removed.' : '')
         : 'The VBA source is unchanged.');
       editButton.focus();
     } catch (error) {
       if (active()) notice(error instanceof Error ? error.message : String(error), true);
     } finally {
-      if (active()) applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = false;
+      if (active()) applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = nameInput.readOnly = false;
     }
   });
   moduleSelect.addEventListener('change', renderModule);
@@ -136,10 +181,11 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
     project = undefined;
     apply = undefined;
     input.value = '';
+    nameInput.value = '';
     source.textContent = '';
   });
 
-  return async (openedProject: VbaProject, applySource?: typeof apply) => {
+  return async (openedProject: VbaProject | undefined, applySource?: typeof apply) => {
     current?.abort();
     const opening = current = new AbortController();
     inventory = undefined;
@@ -148,12 +194,18 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
     details.hidden = controls.hidden = moduleDetails.hidden = source.hidden = true;
     source.textContent = '';
     moduleSelect.replaceChildren();
-    editButton.hidden = input.hidden = applyButton.hidden = cancelButton.hidden = true;
-    applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = false;
+    adding = false;
+    editButton.hidden = addButton.hidden = input.hidden = applyButton.hidden = cancelButton.hidden = nameLabel.hidden = true;
+    applyButton.disabled = cancelButton.disabled = doneButton.disabled = input.readOnly = nameInput.readOnly = false;
     exportButton.disabled = true;
     renderSignatures();
-    notice('Inspecting the stored VBA project…');
+    notice(openedProject ? 'Inspecting the stored VBA project…' :
+      apply ? 'Add a standard module to create a VBA project.' : 'Switch to Editing to create a VBA project.');
     dialog.showModal();
+    if (!openedProject) {
+      addButton.hidden = !apply;
+      return;
+    }
     try {
       const { inventory: inspected } = await readVba(openedProject.project, opening.signal);
       if (current !== opening || !dialog.open) return;
@@ -164,13 +216,8 @@ export function bindVbaInspector(dialog: HTMLDialogElement, save: (name: string,
         notice(inspected.access === 'protected' ? 'The VBA project is protected.' : 'The VBA project’s visibility could not be determined.');
         return;
       }
-      if (!inspected.modules.length) {
-        notice('This project has no VBA modules.');
-        return;
-      }
-      inspected.modules.forEach((module, index) => moduleSelect.add(new Option(module.name, String(index))));
-      controls.hidden = false;
-      renderModule();
+      renderInventory();
+      if (!inspected.modules.length) notice('This project has no VBA modules.');
     } catch (error) {
       if (current === opening && dialog.open) notice(error instanceof Error ? error.message : String(error), true);
     }

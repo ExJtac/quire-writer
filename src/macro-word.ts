@@ -155,6 +155,10 @@ export function replaceVbaSource(previous: VbaProject, project: ArrayBuffer): Vb
   return { ...previous, project, bundle: { ...bundle, parts, relationships } };
 }
 
+export function newVbaProject(project: ArrayBuffer): VbaProject {
+  return { project, supplemental: '<wne:vbaSuppData xmlns:wne="' + supplementalNamespace + '"/>' };
+}
+
 export async function saveMacroDocument(file: Blob, format: MacroFormat, macros?: VbaProject): Promise<Blob> {
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const manifest = await readManifest(zip);

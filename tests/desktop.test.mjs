@@ -425,6 +425,10 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
     await inspector.getByRole('textbox', { name: 'Edit module source' }).fill(fixture.procedure.replace('Welcome, Zoë', 'Reviewed by Noël'));
     await inspector.getByRole('button', { name: 'Apply source changes', exact: true }).click();
     await expect(inspector.getByRole('status')).toHaveText('VBA source applied to this draft. Stored signatures were removed.');
+    await inspector.getByRole('button', { name: 'Add standard module', exact: true }).click();
+    await inspector.getByLabel('New module name').fill('DesktopTools');
+    await inspector.getByRole('button', { name: 'Add module', exact: true }).click();
+    await expect(inspector.getByRole('status')).toHaveText('VBA module added to this draft.');
     await inspector.getByRole('button', { name: 'Done', exact: true }).click();
     const templateFormats = [
       { extension: 'dotm', action: 'Save Word template with VBA (.dotm)…',
@@ -448,6 +452,8 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
       const template = await JSZip.loadAsync(await readFile(templatePath));
       assert.ok((await template.file('[Content_Types].xml').async('string')).includes(mainType));
       if (extension === 'dotm') {
+        const authored = CFB.read(await template.file(fixture.path).async('nodebuffer'), { type: 'buffer' });
+        assert(CFB.find(authored, '/VBA/DesktopTools'));
         assert.ok(template.file(fixture.path));
         assert.doesNotMatch(await template.file(fixture.relationships).async('string'), /vbaProjectSignature/);
       } else assert.equal(template.file(fixture.path), null);
@@ -460,7 +466,8 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
     await inspector.getByRole('button', { name: 'Done', exact: true }).click();
     await page.locator('#file-input').setInputFiles(join(temp, 'Native template.dotx'));
     await expect(page.getByRole('textbox', { name: 'Document name' })).toHaveValue('Native template');
-    await expect(page.locator('#inspect-vba-action')).toHaveJSProperty('hidden', true);
+    await expect(page.locator('#inspect-vba-action')).toHaveText('Create VBA project…');
+    await expect(page.locator('#save-macro-action')).toHaveJSProperty('hidden', true);
     await expect(page.locator('#save-label')).toHaveText('Saved on this device');
   } finally {
     await closeApplication(application);

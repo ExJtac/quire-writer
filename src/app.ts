@@ -64,7 +64,7 @@ app.innerHTML = `
           <button data-action="save-template">Save Word template (.dotx)…</button>
           <button data-action="save-macro-template" id="save-macro-template-action" hidden>Save Word template with VBA (.dotm)…</button>
           <button data-action="keep-template">Add to My templates</button>
-          <button data-action="inspect-vba" id="inspect-vba-action" hidden>Inspect VBA project…</button>
+          <button data-action="inspect-vba" id="inspect-vba-action">Create VBA project…</button>
           ${window.quireDesktop ? '<button data-action="save-legacy">Save Word 97–2003 (.doc)…</button>' +
             '<button data-action="save-legacy-template">Save Word 97–2003 template (.dot)…</button>' : ''}
           <button data-action="duplicate"><i data-lucide="file-text"></i>Duplicate local draft</button>
@@ -475,13 +475,7 @@ async function openDocument(
   canvas.scrollLeft = 0;
   modeInput.value = 'editing';
   nameInput.value = session.name;
-  const saveMacro = element('save-macro-action');
-  saveMacro.hidden = !session.macros && session.macroFormat !== 'docm';
-  saveMacro.textContent = session.macros ? 'Save DOCM with VBA…' : 'Save DOCM…';
-  const saveMacroTemplate = element('save-macro-template-action');
-  saveMacroTemplate.hidden = !session.macros && session.macroFormat !== 'dotm';
-  saveMacroTemplate.textContent = session.macros ? 'Save Word template with VBA (.dotm)…' : 'Save macro-enabled Word template (.dotm)…';
-  element('inspect-vba-action').hidden = !session.macros;
+  renderVbaActions(session);
   element('coauthor-menu').textContent = session.room ? 'Shared document…' : 'Share and coauthor…';
   document.title = `${session.name} · Quire Writer`;
   try { localStorage.setItem('quire.active-document', session.id); } catch { /* Private browser storage. */ }
@@ -496,6 +490,16 @@ async function openDocument(
 
 function unsavedDocument(file: Blob, name: string, extras: DraftExtras = {}): SavedDocument {
   return { ...extras, id: crypto.randomUUID(), name, file, revision: 0, modified: Date.now() };
+}
+
+function renderVbaActions(session: Session): void {
+  const saveMacro = element('save-macro-action');
+  saveMacro.hidden = !session.macros && session.macroFormat !== 'docm';
+  saveMacro.textContent = session.macros ? 'Save DOCM with VBA…' : 'Save DOCM…';
+  const saveMacroTemplate = element('save-macro-template-action');
+  saveMacroTemplate.hidden = !session.macros && session.macroFormat !== 'dotm';
+  saveMacroTemplate.textContent = session.macros ? 'Save Word template with VBA (.dotm)…' : 'Save macro-enabled Word template (.dotm)…';
+  element('inspect-vba-action').textContent = session.macros ? 'Inspect VBA project…' : 'Create VBA project…';
 }
 
 async function work(action: () => Promise<void>): Promise<void> {
@@ -884,12 +888,13 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       break;
     case 'inspect-vba': {
       const session = current;
-      if (!session?.macros) break;
+      if (!session) break;
       void openVbaInspector(session.macros, modeInput.value === 'editing' ? (expected, updated) => {
         if (current !== session || session.macros !== expected || modeInput.value !== 'editing' || busy) {
           throw new Error('Return to Editing in the original draft to apply VBA changes.');
         }
         session.macros = updated;
+        renderVbaActions(session);
         change(session, false);
       } : undefined);
       break;
