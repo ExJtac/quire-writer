@@ -210,9 +210,9 @@ test('plays a WAV attachment from its document link', async ({ page }) => {
   await panel.getByRole('button', { name: 'Insert media link' }).click();
   await page.locator('.superdoc-page a[href^="https://quire.invalid/attachment/"]').click();
   const audio = page.getByRole('region', { name: 'Document media' }).locator('audio');
-  await expect.poll(() => audio.evaluate((element) => element.duration)).toBe(1);
-  await audio.evaluate((element) => { element.muted = true; void element.play(); });
-  await expect.poll(() => audio.evaluate((element) => element.currentTime)).toBeGreaterThan(0.05);
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.duration)).toBe(1);
+  await audio.evaluate((element: HTMLAudioElement) => { element.muted = true; void element.play(); });
+  await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0.05);
 });
 
 test('retains duplicate content across saved versions and removes the active reference', async ({ page }, info) => {
