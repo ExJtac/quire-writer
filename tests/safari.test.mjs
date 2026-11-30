@@ -461,6 +461,9 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await execute((address) => { document.querySelector('#coauthor-server').value = address; }, server.address);
   await click('[data-action="coauthor-start"]');
   await expect.poll(() => read('#coauthor-invite', 'value')).toContain('#quire=');
+  await click('[data-action="coauthor-make-comment"]');
+  await expect.poll(() => read('#coauthor-comment-invite', 'value')).toContain('#quire-comment=');
+  const commenter = await read('#coauthor-comment-invite', 'value');
   await click('[data-action="coauthor-make-view"]');
   await expect.poll(() => read('#coauthor-view-invite', 'value')).toContain('#quire-view=');
   const view = await read('#coauthor-view-invite', 'value');
@@ -473,4 +476,24 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await expect.poll(() => read('#notice')).toBe('Joined the shared document with view-only access.');
   assert.equal(await execute(() => document.querySelector('[aria-label="Document mode"]').disabled), true);
   await expect.poll(() => read(page)).toContain('Quire password test document');
+  await click('#file-menu summary');
+  await click('[data-action="coauthor"]');
+  await click('[data-action="coauthor-leave"]');
+  await expect.poll(() => read('#notice')).toContain('Left the shared session.');
+  await click('#file-menu summary');
+  await click('[data-action="coauthor"]');
+  await execute((invitation) => { document.querySelector('#coauthor-join').value = invitation; }, commenter);
+  await click('[data-action="coauthor-join"]');
+  await expect.poll(() => read('#notice')).toBe('Joined the shared document with commenting access.');
+  assert.equal(await execute(() => document.querySelector('[aria-label="Document mode"]').disabled), true);
+  await click('.quick-menu summary');
+  await click('[data-action="shared-review"]');
+  await execute(() => {
+    document.querySelector('#review-author').value = 'Safari reviewer';
+    document.querySelector('#review-text').value = 'Review confirmed in Safari.';
+  });
+  await click('#review-form button[type="submit"]');
+  await expect.poll(() => read('#review-status')).toBe('Comment posted.');
+  await expect.poll(() => read('#review-comments')).toContain('Review confirmed in Safari.');
+  await click('#review-done');
 });

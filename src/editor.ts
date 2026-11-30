@@ -53,9 +53,9 @@ export async function loadEditor(
         selector: canvas,
         toolbar: `#${toolbar.id}`,
         document: file,
-        documentMode: room?.role === 'viewer' ? 'viewing' : 'editing',
+        documentMode: room?.readOnly ? 'viewing' : 'editing',
         allowSelectionInViewMode: true,
-        role: room?.role === 'viewer' ? 'viewer' : 'editor',
+        role: room?.readOnly ? 'viewer' : 'editor',
         user: { name: 'Quire author', email: 'local@quire.invalid' },
         telemetry: { enabled: false },
         uiDisplayFallbackFont: '"Manrope Variable", sans-serif',
@@ -93,6 +93,18 @@ function presentationFor(engine: SuperDoc) {
 export function documentCaretHasFocus(engine: SuperDoc): boolean {
   const editor = presentationFor(engine)?.getActiveEditor();
   return Boolean(editor?.state.selection.empty && editor.view?.hasFocus());
+}
+
+export function selectedDocumentText({ canvas, engine }: EditorView, limit: number): string {
+  const range = canvas.ownerDocument.getSelection();
+  if (range?.anchorNode && range.focusNode && !range.isCollapsed &&
+      canvas.contains(range.anchorNode) && canvas.contains(range.focusNode)) {
+    return range.toString().slice(0, limit).trim();
+  }
+  const editor = presentationFor(engine)?.getActiveEditor();
+  if (!editor) return '';
+  const { doc, selection } = editor.state;
+  return selection.empty ? '' : doc.textBetween(selection.from, Math.min(selection.to, selection.from + 2 * limit), ' ').slice(0, limit).trim();
 }
 
 export function handleSequenceFieldInput(engine: SuperDoc, event: InputEvent): void {

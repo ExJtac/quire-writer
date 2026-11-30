@@ -249,7 +249,7 @@ export function createAttachmentHandler(storage, authorize) {
         throw new AttachmentRequestError(404, 'Shared attachment route not found.');
       }
       const directory = join(storage, 'attachments', room);
-      if (role === 'viewer' && (request.method === 'POST' || request.method === 'DELETE')) {
+      if (role !== 'editor' && (request.method === 'POST' || request.method === 'DELETE')) {
         throw new AttachmentRequestError(403, 'This invitation allows viewing and downloading shared attachments.');
       }
       if (request.method === 'GET') {

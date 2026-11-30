@@ -5,7 +5,8 @@ import { Hocuspocus } from '@hocuspocus/server';
 import { applyUpdate, encodeStateAsUpdate } from 'yjs';
 import { replaceFile } from './collaboration-storage.mjs';
 import { createAttachmentHandler } from './share-attachments.mjs';
-import { invitationBearer, invitationKey, viewerInvitationRoute, viewerTokenPrefix } from '../src/collaboration-invitations.ts';
+import { requestReview } from './share-review.mjs';
+import { invitationBearer, invitationKey, limitedInvitations } from '../src/collaboration-invitations.ts';
 
 const storage = resolve(process.env.QUIRE_COLLAB_STORAGE ?? '.quire-rooms');
 const address = process.env.QUIRE_COLLAB_HOST ?? '127.0.0.1';
@@ -15,27 +16,27 @@ await mkdir(storage, { recursive: true, mode: 0o700 });
 
 const writes = new Map();
 const validKey = (value) => typeof value === 'string' && invitationKey.test(value);
-const viewerKeyPath = join(storage, '.viewer-key');
-async function loadViewerKey() {
+const signingKeyPath = join(storage, '.viewer-key');
+async function loadSigningKey() {
   try {
-    const existing = await readFile(viewerKeyPath);
-    if (existing.length !== 32) throw new Error('The shared document viewer key is damaged.');
+    const existing = await readFile(signingKeyPath);
+    if (existing.length !== 32) throw new Error('The shared document invitation key is damaged.');
     return existing;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }
   const key = randomBytes(32);
   try {
-    await writeFile(viewerKeyPath, key, { flag: 'wx', mode: 0o600, flush: true });
+    await writeFile(signingKeyPath, key, { flag: 'wx', mode: 0o600, flush: true });
     return key;
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
-    return loadViewerKey();
+    return loadSigningKey();
   }
 }
 
-const viewerKey = await loadViewerKey();
-const viewerMac = (room) => createHmac('sha256', viewerKey).update(viewerInvitationRoute + room).digest();
+const signingKey = await loadSigningKey();
+const invitationMac = (route, room) => createHmac('sha256', signingKey).update(route + room).digest();
 function roomPath(room) {
   if (!validKey(room)) throw new Error('Invalid room identifier.');
   return join(storage, room + '.yjs');
@@ -43,9 +44,10 @@ function roomPath(room) {
 
 function authorize(documentName, token) {
   if (!validKey(documentName) || typeof token !== 'string') throw new Error('Invalid invitation.');
-  if (token.startsWith(viewerTokenPrefix)) {
-    const proof = token.slice(viewerTokenPrefix.length);
-    if (validKey(proof) && timingSafeEqual(viewerMac(documentName), Buffer.from(proof, 'hex'))) return 'viewer';
+  for (const [role, { prefix, route }] of Object.entries(limitedInvitations)) {
+    if (!token.startsWith(prefix)) continue;
+    const proof = token.slice(prefix.length);
+    if (validKey(proof) && timingSafeEqual(invitationMac(route, documentName), Buffer.from(proof, 'hex'))) return role;
     throw new Error('Invalid invitation.');
   }
   if (!validKey(token)) throw new Error('Invalid invitation.');
@@ -54,12 +56,13 @@ function authorize(documentName, token) {
   return 'editor';
 }
 
-function requestViewInvitation({ request, response, instance }) {
+function requestLimitedInvitation({ request, response, instance }) {
   let path;
   try { path = new URL(request.url ?? '/', 'http://localhost').pathname; } catch { return false; }
-  const marker = path.lastIndexOf(viewerInvitationRoute);
-  if (marker < 0) return false;
-  const room = path.slice(marker + viewerInvitationRoute.length);
+  const invitation = Object.values(limitedInvitations).find(({ route }) => path.includes(route));
+  if (!invitation) return false;
+  const { route } = invitation;
+  const room = path.slice(path.lastIndexOf(route) + route.length);
   response.setHeader('Access-Control-Allow-Origin', '*');
   response.setHeader('Cache-Control', 'no-store');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -72,7 +75,7 @@ function requestViewInvitation({ request, response, instance }) {
     response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify(data));
   };
-  if (request.method !== 'POST') { reply(405, { error: 'Use POST for a view-only invitation.' }); return true; }
+  if (request.method !== 'POST') { reply(405, { error: 'Use POST to create an invitation.' }); return true; }
   let role;
   try { role = authorize(room, invitationBearer(request.headers.authorization)); } catch {
     reply(401, { error: 'Invalid invitation.' });
@@ -83,8 +86,21 @@ function requestViewInvitation({ request, response, instance }) {
     reply(409, { error: 'Reconnect to the shared document before creating an invitation.' });
     return true;
   }
-  reply(200, { token: viewerMac(room).toString('hex') });
+  reply(200, { token: invitationMac(route, room).toString('hex') });
   return true;
+}
+
+async function saveRoom(documentName, document) {
+  if (typeof document.getMap('quire-room').get('name') !== 'string') return;
+  const snapshot = encodeStateAsUpdate(document);
+  const task = (writes.get(documentName) ?? Promise.resolve()).catch(() => {})
+    .then(() => replaceFile(roomPath(documentName), snapshot));
+  writes.set(documentName, task);
+  try {
+    await task;
+  } finally {
+    if (writes.get(documentName) === task) writes.delete(documentName);
+  }
 }
 
 const server = new Hocuspocus({
@@ -95,11 +111,11 @@ const server = new Hocuspocus({
   debounce: 100,
   maxDebounce: 500,
   async onAuthenticate({ documentName, token, connection }) {
-    if (authorize(documentName, token) === 'viewer') connection.readOnly = true;
+    if (authorize(documentName, token) !== 'editor') connection.readOnly = true;
   },
   async onRequest(payload) {
     // Hocuspocus expects an empty rejection after a hook sends the response.
-    if (requestViewInvitation(payload) || await roomAttachments.request(payload)) throw undefined;
+    if (requestLimitedInvitation(payload) || await requestReview(payload, authorize, saveRoom) || await roomAttachments.request(payload)) throw undefined;
   },
   async onLoadDocument({ documentName, document }) {
     try {
@@ -108,18 +124,7 @@ const server = new Hocuspocus({
       if (error.code !== 'ENOENT') throw error;
     }
   },
-  async onStoreDocument({ documentName, document }) {
-    if (typeof document.getMap('quire-room').get('name') !== 'string') return;
-    const snapshot = encodeStateAsUpdate(document);
-    const task = (writes.get(documentName) ?? Promise.resolve()).catch(() => {})
-      .then(() => replaceFile(roomPath(documentName), snapshot));
-    writes.set(documentName, task);
-    try {
-      await task;
-    } finally {
-      if (writes.get(documentName) === task) writes.delete(documentName);
-    }
-  },
+  onStoreDocument: ({ documentName, document }) => saveRoom(documentName, document),
 });
 
 const roomAttachments = createAttachmentHandler(storage, authorize);

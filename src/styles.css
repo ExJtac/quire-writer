@@ -259,6 +259,11 @@ button:focus-visible, input:focus-visible, summary:focus-visible, select:focus-v
 .vba-dialog textarea { display: block; width: 100%; height: 40dvh; resize: vertical; font-family: monospace; }
 #vba-preview { max-height: 26dvh; white-space: pre-wrap; overflow-wrap: anywhere; }
 .vba-dialog :is(.dialog-actions, .merge-control) { flex-wrap: wrap; }
+#review-comments { display: grid; gap: 8px; max-height: 38dvh; overflow: auto; margin: 0; padding: 0; list-style: none; }
+#review-comments li { padding: 10px; border: 1px solid var(--line); border-radius: 7px; overflow-wrap: anywhere; }
+#shared-review blockquote { margin: 8px 0; padding: 2px 10px; border-inline-start: 2px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+#review-comments p { margin: 6px 0; white-space: pre-wrap; }
+#review-form { margin-top: 10px; }
 .template-dialog { width: min(860px, 94vw); max-height: 88dvh; }
 .template-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .template-header h2 { flex: 1; margin: 0; }

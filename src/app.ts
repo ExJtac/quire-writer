@@ -9,7 +9,8 @@ import {
   styledDocument, wordFormats, type LegacyWordFormat, type MacroFormat, type WordFormat,
 } from './docx';
 import { connectRoom, localCollaborationServer, newInvitation, type SharedRoom } from './coauthor';
-import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, prepareVbaEdits, type DocumentMode,
+import { invitationLabels } from './collaboration-invitations';
+import { documentCaretHasFocus, handleSequenceFieldInput, insertRunningPageField, insertSectionBreak, loadEditor, prepareMergeField, prepareVbaEdits, selectedDocumentText, type DocumentMode,
   type EditorView } from './editor';
 import { drawIcons } from './icons';
 import { bindPageLayout, pageLayoutMarkup } from './layout-controls';
@@ -18,6 +19,8 @@ import { bindMailMerge, mailMergeMarkup } from './mail-merge-controls';
 import { mailingEnvelopes } from './mailing-envelopes';
 import { mailingLabels } from './mailing-labels';
 import { openMacroDocument, saveMacroDocument } from './macro-word';
+import { maxReviewQuote } from './review-contract';
+import { bindReview, reviewMarkup } from './review-controls';
 import {
   listPersonalTemplates, listVersions, readDraft, readDrafts, readPersonalTemplate, readVersion, removePersonalTemplate,
   savePersonalTemplate, saveVersion, writeDraft, type DraftExtras, type DraftSummary, type LoadedAttachmentBytes,
@@ -95,6 +98,7 @@ app.innerHTML = `
           <button data-action="ruler">Toggle ruler</button>
           <button data-action="formatting-marks">Toggle formatting marks</button>
           <button data-action="comment">Add comment…</button>
+          <button data-action="shared-review" id="shared-review-action" hidden>Review comments…</button>
           <button data-action="footnote">Insert footnote…</button>
           <button data-action="endnote">Insert endnote…</button>
           <button data-action="attachments">Attachments…</button>
@@ -182,6 +186,14 @@ app.innerHTML = `
             <div class="dialog-actions"><button data-action="coauthor-copy-view" type="button">Copy view-only invitation</button></div>
           </div>
         </section>
+        <section id="coauthor-share-comment" hidden>
+          <div class="dialog-actions"><button data-action="coauthor-make-comment" type="button">Get commenter invitation</button></div>
+          <div id="coauthor-comment-link" hidden>
+            <label>Commenter invitation <input id="coauthor-comment-invite" type="url" spellcheck="false" readonly></label>
+            <p class="dialog-hint">Recipients can post review comments, read the document, and download attachments.</p>
+            <div class="dialog-actions"><button data-action="coauthor-copy-comment" type="button">Copy commenter invitation</button></div>
+          </div>
+        </section>
       </section>
       <div class="dialog-actions"><button>Done</button></div>
     </form>
@@ -191,6 +203,7 @@ app.innerHTML = `
   ${attachmentMarkup}
   ${templateMarkup}
   ${vbaMarkup}
+  ${reviewMarkup}
   ${wordPasswordMarkup}
   ${protectWordMarkup}
   <footer class="status-bar">
@@ -232,6 +245,7 @@ const attachmentDialog = element<HTMLDialogElement>('attachment-dialog');
 const attachmentControls = bindAttachments(attachmentDialog);
 const vbaDialog = element<HTMLDialogElement>('vba-dialog');
 const openVbaInspector = bindVbaInspector(vbaDialog, (name, file) => saveFile(name, file, 'attachment'));
+const openReview = bindReview(element<HTMLDialogElement>('shared-review'));
 const templateDialog = element<HTMLDialogElement>('template-dialog');
 const showTemplates = bindTemplates(templateDialog, (template) => {
   void work(async () => openDocument(unsavedDocument(await styledDocument(template.blocks, template.palette), template.name)));
@@ -300,7 +314,7 @@ function saveState(text: string, state: 'saved' | 'dirty' | 'error' = 'dirty'): 
 function setBusy(value: boolean): void {
   busy = value;
   canvas.setAttribute('aria-busy', String(value));
-  const viewingShared = current?.room?.role === 'viewer';
+  const viewingShared = current?.room?.readOnly ?? false;
   nameInput.disabled = value || !current || viewingShared;
   modeInput.disabled = value || !current || viewingShared;
   actions.forEach((button) => {
@@ -485,10 +499,11 @@ async function openDocument(
   view.toolbar.classList.remove('staging');
   canvas.scrollTop = 0;
   canvas.scrollLeft = 0;
-  modeInput.value = session.room?.role === 'viewer' ? 'viewing' : 'editing';
+  modeInput.value = session.room?.readOnly ? 'viewing' : 'editing';
   nameInput.value = session.name;
   renderVbaActions(session);
   element('coauthor-menu').textContent = session.room ? 'Shared document…' : 'Share and coauthor…';
+  element('shared-review-action').hidden = !session.room;
   document.title = `${session.name} · Quire Writer`;
   try { localStorage.setItem('quire.active-document', session.id); } catch { /* Private browser storage. */ }
   saveState(draft.revision ? 'Saved on this device' : 'Saving locally…', draft.revision ? 'saved' : 'dirty');
@@ -747,14 +762,18 @@ function showCoauthorDialog(): void {
   element('coauthor-connect').hidden = Boolean(room);
   element('coauthor-connected').hidden = !room;
   if (room) {
-    const viewing = room.role === 'viewer';
     coauthorInvite.value = room.invite;
     coauthorViewInvite.value = '';
-    element('coauthor-invite-label').textContent = viewing ? 'View-only invitation' : 'Editor invitation';
-    element('coauthor-role-hint').textContent = viewing ? 'This invitation opens the live document for viewing and downloading.'
-      : 'Anyone with this invitation can edit the shared document.';
-    element('coauthor-share-view').hidden = !room.makeViewInvitation;
+    element<HTMLInputElement>('coauthor-comment-invite').value = '';
+    element('coauthor-invite-label').textContent = invitationLabels[room.role];
+    element('coauthor-role-hint').textContent = {
+      editor: 'Anyone with this invitation can edit the shared document.',
+      viewer: 'This invitation opens the live document for viewing and downloading.',
+      commenter: 'This invitation gives access to the live document and lets recipients post review comments.',
+    }[room.role];
+    element('coauthor-share-view').hidden = element('coauthor-share-comment').hidden = !room.makeInvitation;
     element('coauthor-view-link').hidden = true;
+    element('coauthor-comment-link').hidden = true;
     element('coauthor-connection').textContent = room.provider.isConnected ? 'Connected to the shared document.' : 'Reconnecting to the shared document…';
   }
   coauthorDialog.showModal();
@@ -786,7 +805,8 @@ async function joinCoauthoring(): Promise<void> {
     throw error;
   }
   input.value = '';
-  tell(room.role === 'viewer' ? 'Joined the shared document with view-only access.' : 'Joined the shared document.');
+  tell({ editor: 'Joined the shared document.', viewer: 'Joined the shared document with view-only access.',
+    commenter: 'Joined the shared document with commenting access.' }[room.role]);
 }
 
 async function leaveCoauthoring(): Promise<void> {
@@ -957,16 +977,19 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       coauthorDialog.close();
       void work(action === 'coauthor-start' ? startCoauthoring : action === 'coauthor-join' ? joinCoauthoring : leaveCoauthoring);
       break;
-    case 'coauthor-make-view': {
+    case 'coauthor-make-view':
+    case 'coauthor-make-comment': {
       const room = current?.room;
-      const createInvitation = room?.makeViewInvitation;
+      const createInvitation = room?.makeInvitation;
+      const comment = action === 'coauthor-make-comment';
+      const kind = comment ? 'comment' : 'view';
       if (createInvitation) void work(async () => {
         try {
-          const invitation = await createInvitation();
+          const invitation = await createInvitation(comment ? 'commenter' : 'viewer');
           if (!coauthorDialog.open || current?.room !== room) return;
-          coauthorViewInvite.value = invitation;
-          element('coauthor-view-link').hidden = false;
-          element('coauthor-connection').textContent = 'The view-only invitation is ready.';
+          element<HTMLInputElement>(`coauthor-${kind}-invite`).value = invitation;
+          element(`coauthor-${kind}-link`).hidden = false;
+          element('coauthor-connection').textContent = comment ? 'The commenter invitation is ready.' : 'The view-only invitation is ready.';
         } catch (error) {
           element('coauthor-connection').textContent = message(error);
         }
@@ -974,8 +997,10 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       break;
     }
     case 'coauthor-copy':
-    case 'coauthor-copy-view': {
-      const invitation = action === 'coauthor-copy' ? coauthorInvite : coauthorViewInvite;
+    case 'coauthor-copy-view':
+    case 'coauthor-copy-comment': {
+      const invitation = action === 'coauthor-copy' ? coauthorInvite : action === 'coauthor-copy-view' ? coauthorViewInvite
+        : element<HTMLInputElement>('coauthor-comment-invite');
       invitation.select();
       void navigator.clipboard?.writeText(invitation.value).then(() => {
         element('coauthor-connection').textContent = 'Invitation copied.';
@@ -984,6 +1009,9 @@ function onAction(action: string, button?: HTMLButtonElement): void {
       });
       break;
     }
+    case 'shared-review':
+      if (engine && current?.room) openReview(current.room.review, selectedDocumentText(current.view, maxReviewQuote));
+      break;
     case 'print':
       if (engine) void work(async () => {
         if (window.quireDesktop) await window.quireDesktop.print();
@@ -1093,11 +1121,11 @@ function onAction(action: string, button?: HTMLButtonElement): void {
 }
 
 app.querySelector('.quick-menu')!.addEventListener('mousedown', (event) => {
-  // Keep the insertion caret when a pointer opens the Document menu. Let the
-  // editor process blur normally when a range is selected for review.
+  // Keep the document selection when a pointer opens the Document menu.
   const mouse = event as MouseEvent;
   if (mouse.button === 0 && (editorHost.contains(document.activeElement) ||
-      (current && documentCaretHasFocus(current.view.engine)))) mouse.preventDefault();
+      (current && (documentCaretHasFocus(current.view.engine) ||
+        selectedDocumentText(current.view, maxReviewQuote))))) mouse.preventDefault();
 });
 app.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button[data-action], button[data-draft]');
@@ -1183,14 +1211,14 @@ fileInput.addEventListener('change', () => {
   });
 });
 modeInput.addEventListener('change', () => {
-  if (current?.room?.role === 'viewer') {
+  if (current?.room?.readOnly) {
     modeInput.value = 'viewing';
     return;
   }
   current?.view.engine.setDocumentMode(modeInput.value as DocumentMode);
 });
 nameInput.addEventListener('input', () => {
-  if (!current || current.room?.role === 'viewer') return;
+  if (!current || current.room?.readOnly) return;
   const next = documentName(nameInput.value);
   if (next === current.name) return;
   current.name = next;

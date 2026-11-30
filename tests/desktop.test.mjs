@@ -537,7 +537,7 @@ test('desktop reviews and sends an email through a loopback SMTP relay', { timeo
   }
 });
 
-test('desktop profiles share attachments under editor and view-only invitations', { timeout: 60_000 }, async () => {
+test('desktop profiles share attachments and review comments under restricted invitations', { timeout: 60_000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'quire-desktop-coauthor-'));
   let server;
   let host;
@@ -571,6 +571,10 @@ test('desktop profiles share attachments under editor and view-only invitations'
     const viewInput = hostPage.getByRole('textbox', { name: 'View-only invitation' });
     await expect(viewInput).toBeVisible();
     const viewInvite = await viewInput.inputValue();
+    await hostPage.getByRole('button', { name: 'Get commenter invitation' }).click();
+    const commentInput = hostPage.getByRole('textbox', { name: 'Commenter invitation' });
+    await expect(commentInput).toBeVisible();
+    const commenterInvite = await commentInput.inputValue();
     await hostPage.getByRole('dialog', { name: 'Share and coauthor' }).getByRole('button', { name: 'Done', exact: true }).click();
 
     guest = await launchApplication(join(temp, 'guest'));
@@ -603,6 +607,27 @@ test('desktop profiles share attachments under editor and view-only invitations'
     await openAttachments(guestPage);
     await expect(guestAttachments.getByRole('button', { name: 'Attach files…' })).toBeDisabled();
     await expect(guestAttachments.getByRole('button', { name: 'shared.txt', exact: true })).toBeVisible();
+    await guestAttachments.getByRole('button', { name: 'Done', exact: true }).click();
+    await fileAction(guestPage, 'Shared document…');
+    await guestPage.getByRole('button', { name: 'Leave shared session' }).click();
+    await expect(guestPage.locator('#notice')).toContainText('Left the shared session.');
+    await fileAction(guestPage, 'Share and coauthor…');
+    await joining.fill(commenterInvite);
+    await guestPage.getByRole('button', { name: 'Join document' }).click();
+    await expect(guestPage.locator('#notice')).toHaveText('Joined the shared document with commenting access.', { timeout: 20_000 });
+    await expect(guestPage.getByRole('combobox', { name: 'Document mode' })).toBeDisabled();
+    const openReview = async (window) => {
+      await window.locator('.quick-menu summary').click();
+      await window.getByRole('button', { name: 'Review comments…' }).click();
+      return window.getByRole('dialog', { name: 'Review comments' });
+    };
+    const review = await openReview(guestPage);
+    await review.getByLabel('Display name').fill('Desktop guest');
+    await review.getByLabel('Comment', { exact: true }).fill('Please review the desktop attachment.');
+    await review.getByRole('button', { name: 'Post comment' }).click();
+    await expect(review.getByRole('status')).toHaveText('Comment posted.');
+    const hostReview = await openReview(hostPage);
+    await expect(hostReview.locator('li')).toContainText('Please review the desktop attachment.');
   } finally {
     await closeApplication(guest);
     await closeApplication(host);

@@ -1,7 +1,8 @@
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { Doc } from 'yjs';
 import { SharedAttachments } from './shared-attachments';
-import { invitationKey, roomHttpEndpoint, viewerInvitationRoute, viewerTokenPrefix } from './collaboration-invitations';
+import { invitationKey, limitedInvitations, roomHttpEndpoint, type LimitedRole, type SharedRole } from './collaboration-invitations';
+import { SharedReview } from './shared-review';
 
 const roomMetadata = 'quire-room';
 export const localCollaborationServer = 'ws://127.0.0.1:12345';
@@ -11,8 +12,10 @@ export type SharedRoom = {
   doc: Doc;
   provider: HocuspocusProvider;
   attachments: SharedAttachments;
-  role: 'editor' | 'viewer';
-  makeViewInvitation?: () => Promise<string>;
+  review: SharedReview;
+  role: SharedRole;
+  readOnly: boolean;
+  makeInvitation?: (role: LimitedRole) => Promise<string>;
   name: () => string | undefined;
   publish: (name: string) => Promise<void>;
   close: () => void;
@@ -60,21 +63,24 @@ function confirmPublished(provider: HocuspocusProvider): Promise<void> {
 
 export async function connectRoom(invitation: string): Promise<SharedRoom> {
   const url = endpoint(invitation);
-  const view = /^#quire-view=([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(url.hash);
-  const token = view ? viewerTokenPrefix + view[2] : /^#quire=([a-f0-9]{64})$/.exec(url.hash)?.[1];
+  const limited = /^#quire-(view|comment)=([a-f0-9]{64})\.([a-f0-9]{64})$/.exec(url.hash);
+  const limitedRole = limited ? (limited[1] === 'view' ? 'viewer' : 'commenter') : undefined;
+  const token = limited && limitedRole ? limitedInvitations[limitedRole].prefix + limited[3] : /^#quire=([a-f0-9]{64})$/.exec(url.hash)?.[1];
   if (!token) throw new Error('Paste a Quire collaboration invitation.');
   const invite = url.href;
   url.hash = '';
-  const room = view ? view[1] : hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
+  const room = limited ? limited[2] : hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
   const socket = new HocuspocusProviderWebsocket({ url: url.href, connect: false });
   const doc = new Doc();
   let closed = false;
   let provider: HocuspocusProvider | undefined;
   let attachments: SharedAttachments | undefined;
+  let review: SharedReview | undefined;
   const close = () => {
     if (closed) return;
     closed = true;
     attachments?.close();
+    review?.close();
     try {
       provider?.destroy();
     } finally {
@@ -111,24 +117,27 @@ export async function connectRoom(invitation: string): Promise<SharedRoom> {
         reject(error);
       }
     });
-    if (view && connected.authorizedScope !== 'readonly') throw new Error('The server did not grant view-only access.');
-    const role = connected.authorizedScope === 'readonly' ? 'viewer' : 'editor';
-    attachments = new SharedAttachments(url, room, token, connected, role === 'viewer');
+    const readOnly = connected.authorizedScope === 'readonly';
+    if (limitedRole && !readOnly) throw new Error('The server did not grant the restricted document access required by this invitation.');
+    const role: SharedRole = readOnly ? limitedRole ?? 'viewer' : 'editor';
+    attachments = new SharedAttachments(url, room, token, connected, readOnly);
+    review = new SharedReview(url, room, token, doc, role);
     const metadata = doc.getMap(roomMetadata);
     return {
-      invite, doc, provider: connected, attachments, close, role,
-      makeViewInvitation: role === 'editor' ? async () => {
-        const target = roomHttpEndpoint(url, viewerInvitationRoute, room);
+      invite, doc, provider: connected, attachments, review, close, role, readOnly,
+      makeInvitation: role === 'editor' ? async (requestedRole) => {
+        const { route, fragment } = limitedInvitations[requestedRole];
+        const target = roomHttpEndpoint(url, route, room);
         const response = await fetch(target, { method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
           headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10_000) });
-        if (!response.ok) throw new Error('The collaboration server could not create a view-only invitation.');
+        if (!response.ok) throw new Error('The collaboration server could not create the requested invitation.');
         const body: unknown = await response.json();
         if (!body || typeof body !== 'object' || !('token' in body) ||
             typeof body.token !== 'string' || !invitationKey.test(body.token)) {
-          throw new Error('The collaboration server returned an invalid view-only invitation.');
+          throw new Error('The collaboration server returned an invalid invitation.');
         }
         const address = new URL(url);
-        address.hash = 'quire-view=' + room + '.' + body.token;
+        address.hash = fragment + '=' + room + '.' + body.token;
         return address.href;
       } : undefined,
       name: () => {
@@ -136,7 +145,7 @@ export async function connectRoom(invitation: string): Promise<SharedRoom> {
         return typeof name === 'string' && name.trim() ? name : undefined;
       },
       publish: async (name) => {
-        if (role !== 'editor') throw new Error('This invitation grants view-only access.');
+        if (readOnly) throw new Error('An editor invitation is required to publish changes to the shared document.');
         metadata.set('name', name);
         await confirmPublished(connected);
       },

@@ -7,7 +7,8 @@ import JSZip from 'jszip';
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider';
 import { Doc } from 'yjs';
 import { attachmentRoute, type Attachment, type AttachmentManifest } from '../src/attachment-contract';
-import { viewerInvitationRoute } from '../src/collaboration-invitations';
+import { limitedInvitations, viewerInvitationRoute, type SharedRole } from '../src/collaboration-invitations';
+import { reviewRoute } from '../src/review-contract';
 import { startServer, stopServer, type Server } from './fixtures/collaboration-server';
 
 const document = (page: Page) => page.locator('.document-editor:not(.staging) .superdoc-page');
@@ -17,12 +18,14 @@ async function fileAction(page: Page, name: string) {
   await page.getByRole('button', { name, exact: true }).click();
 }
 
-async function joinRoom(page: Page, invitation: string, role: 'editor' | 'viewer' = 'editor') {
+async function joinRoom(page: Page, invitation: string, role: SharedRole = 'editor') {
   await fileAction(page, 'Share and coauthor…');
   await page.getByLabel('Invitation to join').fill(invitation);
   await page.getByRole('button', { name: 'Join document' }).click();
-  await expect(page.locator('#notice')).toHaveText(role === 'editor' ? 'Joined the shared document.'
-    : 'Joined the shared document with view-only access.', { timeout: 14_000 });
+  await expect(page.locator('#notice')).toHaveText({
+    editor: 'Joined the shared document.', viewer: 'Joined the shared document with view-only access.',
+    commenter: 'Joined the shared document with commenting access.',
+  }[role], { timeout: 14_000 });
 }
 
 async function shareRoom(page: Page, server: Server): Promise<string> {
@@ -40,6 +43,12 @@ async function openAttachments(page: Page) {
   await page.locator('.quick-menu summary').click();
   await page.getByRole('button', { name: 'Attachments…', exact: true }).click();
   return page.getByRole('dialog', { name: 'Document attachments' });
+}
+
+async function openReview(page: Page) {
+  await page.locator('.quick-menu summary').click();
+  await page.getByRole('button', { name: 'Review comments…', exact: true }).click();
+  return page.getByRole('dialog', { name: 'Review comments' });
 }
 
 function roomFilesEndpoint(invitation: string): { room: string; endpoint: string; headers: { Authorization: string } } {
@@ -203,6 +212,101 @@ test('view-only invitations enforce document and attachment permissions and surv
     await expect(viewer.getByRole('textbox', { name: 'Document name' })).toHaveValue('Minimal shared document');
   } finally {
     await viewer?.close().catch(() => {});
+    await stopServer(server);
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test('grants commenters separate review permission and persists resolved comments', async ({ page, browser, baseURL, request }) => {
+  test.setTimeout(90_000);
+  const storage = await mkdtemp(join(tmpdir(), 'quire-commenter-role-'));
+  let server: Server | undefined;
+  const peers: Page[] = [];
+  try {
+    server = await startServer(storage);
+    await page.goto('/');
+    await expect(page.locator('#save-label')).toHaveText('Saved on this device');
+    const editor = await shareRoom(page, server);
+    const room = roomFilesEndpoint(editor);
+    await fileAction(page, 'Shared document…');
+    const share = page.getByRole('dialog', { name: 'Share and coauthor' });
+    await share.getByRole('button', { name: 'Get commenter invitation' }).click();
+    const commentLink = share.getByLabel('Commenter invitation', { exact: true });
+    await expect(commentLink).toBeVisible();
+    const comment = new URL(await commentLink.inputValue());
+    await share.getByRole('button', { name: 'Get view-only invitation' }).click();
+    const viewLink = share.getByLabel('View-only invitation', { exact: true });
+    await expect(viewLink).toBeVisible();
+    const view = new URL(await viewLink.inputValue());
+    await share.getByRole('button', { name: 'Done', exact: true }).click();
+
+    const limitedToken = (address: URL, role: 'viewer' | 'commenter') => {
+      const { prefix, fragment } = limitedInvitations[role];
+      const token = address.hash.slice(`#${fragment}=${room.room}.`.length);
+      expect(token).toMatch(/^[a-f0-9]{64}$/);
+      return { Authorization: 'Bearer ' + prefix + token };
+    };
+    const headers = limitedToken(comment, 'commenter');
+    const viewHeaders = limitedToken(view, 'viewer');
+    const endpoint = 'http://' + comment.host + reviewRoute + room.room;
+    const payload = { id: randomUUID(), author: 'Visitor', text: 'Please review the opening.', quote: '' };
+    expect((await request.post(endpoint, { headers: viewHeaders, data: payload })).status()).toBe(403);
+    expect((await request.post(room.endpoint, { headers })).status()).toBe(403);
+    expect((await request.post('http://' + comment.host + limitedInvitations.commenter.route + room.room, { headers })).status()).toBe(403);
+
+    const commenter = await browser.newPage({ baseURL });
+    const viewer = await browser.newPage({ baseURL });
+    peers.push(commenter, viewer);
+    await commenter.goto('/');
+    await joinRoom(commenter, comment.href, 'commenter');
+    await expect(commenter.getByRole('combobox', { name: 'Document mode' })).toBeDisabled();
+    await expect(commenter.getByRole('textbox', { name: 'Document name' })).toBeDisabled();
+    await viewer.goto('/');
+    await joinRoom(viewer, view.href, 'viewer');
+    const viewerReview = await openReview(viewer);
+    await expect(viewerReview.getByRole('button', { name: 'Post comment' })).toBeHidden();
+    const editorReview = await openReview(page);
+    await document(commenter).getByText('Welcome to Quire.', { exact: true }).first().selectText();
+    const commenterReview = await openReview(commenter);
+    await expect(commenterReview.locator('#review-quote')).toHaveText('Welcome to Quire.');
+    await commenterReview.getByLabel('Display name').fill('Ada');
+    await commenterReview.getByLabel('Comment', { exact: true }).fill('Check the introductory example.');
+    await commenterReview.getByRole('button', { name: 'Post comment' }).click();
+    await expect(commenterReview.getByRole('status')).toHaveText('Comment posted.');
+    const row = editorReview.locator('li').filter({ hasText: 'Check the introductory example.' });
+    await expect(row).toContainText('Ada · Commenter');
+    await expect(row.locator('blockquote')).toHaveText('Welcome to Quire.');
+    await expect(viewerReview.locator('li')).toContainText('Check the introductory example.');
+    const id = await row.getAttribute('data-review-id');
+    expect(id).toBeTruthy();
+    expect((await request.patch(endpoint, { headers, data: { id, resolved: true } })).status()).toBe(403);
+    expect((await request.post(endpoint, { headers, data: { id, author: 'Ada', text: 'Check the introductory example.', quote: 'Welcome to Quire.' } })).status()).toBe(200);
+    await expect(editorReview.locator('li')).toHaveCount(1);
+    await row.getByRole('button', { name: 'Resolve comment' }).click();
+    await expect(editorReview.getByRole('status')).toHaveText('Comment resolved.');
+    await expect(commenterReview.locator('li')).toContainText('Resolved');
+    await expect(viewerReview.locator('li')).toContainText('Resolved');
+    await expect(commenterReview.getByRole('button', { name: 'Reopen comment' })).toBeHidden();
+    await page.getByRole('button', { name: 'Done', exact: true }).click();
+    await expect(document(page)).toContainText('Welcome to Quire.');
+    await expect(document(page)).not.toContainText('Check the introductory example.');
+
+    await fileAction(page, 'Shared document…');
+    await page.getByRole('button', { name: 'Leave shared session' }).click();
+    await expect(page.locator('#notice')).toContainText('Left the shared session.');
+    await Promise.all(peers.splice(0).map((peer) => peer.close()));
+    await stopServer(server);
+    server = await startServer(storage);
+    comment.port = new URL(server.address).port;
+    const returning = await browser.newPage({ baseURL });
+    peers.push(returning);
+    await returning.goto('/');
+    await joinRoom(returning, comment.href, 'commenter');
+    const restored = await openReview(returning);
+    await expect(restored.locator('li')).toContainText('Check the introductory example.');
+    await expect(restored.locator('li')).toContainText('Resolved');
+  } finally {
+    for (const peer of peers) await peer.close().catch(() => {});
     await stopServer(server);
     await rm(storage, { recursive: true, force: true });
   }
