@@ -148,7 +148,7 @@ app.innerHTML = `
       <textarea id="annotation-text" rows="4" required></textarea>
       <div class="dialog-actions">
         <button type="button" id="cancel-annotation">Cancel</button>
-        <button class="primary" id="annotation-submit" value="add"></button>
+        <button class="primary" id="annotation-submit"></button>
       </div>
     </form>
   </dialog>
@@ -896,7 +896,6 @@ function showAnnotation(kind: AnnotationKind): void {
   element('annotation-title').textContent = title;
   element('annotation-label').textContent = label;
   element('annotation-submit').textContent = title;
-  annotationDialog.returnValue = '';
   annotationText.value = '';
   annotationDialog.showModal();
   annotationText.focus();
@@ -1216,10 +1215,11 @@ document.addEventListener('keydown', (event) => {
 });
 
 element('cancel-annotation').addEventListener('click', () => annotationDialog.close());
-annotationDialog.addEventListener('close', () => {
+annotationDialog.querySelector('form')!.addEventListener('submit', (event) => {
+  event.preventDefault();
   const editor = current?.view.engine.activeEditor;
   const content = annotationText.value.trim();
-  if (annotationDialog.returnValue === 'add' && content && editor) {
+  if (content && editor) {
     try {
       if (annotationKind === 'comment') {
         if (!editor.commands.addComment({ content, isInternal: false })) {
@@ -1233,6 +1233,7 @@ annotationDialog.addEventListener('close', () => {
       tell(message(error), true);
     }
   }
+  annotationDialog.close();
   editor?.focus();
 });
 

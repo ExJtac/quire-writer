@@ -146,8 +146,8 @@ test(scenario, { timeout: 120_000 }, async (t) => {
 
   const execute = (fn, ...args) => command('POST', `${session}/execute/sync`, { script: `return (${fn})(...arguments);`, args });
   const read = (selector, property = 'textContent') => execute((selector, property) => document.querySelector(selector)?.[property], selector, property);
-  async function click(selector) {
-    const element = await command('POST', `${session}/element`, { using: 'css selector', value: selector });
+  async function click(selector, using = 'css selector') {
+    const element = await command('POST', `${session}/element`, { using, value: selector });
     await command('POST', `${session}/element/${element[elementKey]}/click`, {})
       .catch((cause) => { throw new Error(`Could not click ${selector}: ${cause.message}`, { cause }); });
   }
@@ -179,7 +179,17 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   }
 
   await command('POST', `${session}/url`, { url: origin });
-  await expect.poll(() => read('#save-label')).toBe('Saved on this device');
+  try {
+    await expect.poll(() => read('#save-label')).toBe('Saved on this device');
+  } catch (error) {
+    t.diagnostic(`Safari workspace startup: ${JSON.stringify(await execute(() => ({
+      notice: document.querySelector('#notice')?.textContent,
+      editorMounted: !!document.querySelector('.document-editor'),
+      fonts: document.fonts.status,
+      popover: typeof HTMLElement.prototype.showPopover,
+    })))}`);
+    throw error;
+  }
   await click('#file-menu summary');
   await click('[data-action="templates"]');
   await click('[aria-labelledby="template-name-project-brief"]');
@@ -187,7 +197,7 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   const page = '.document-editor:not(.staging) .superdoc-page';
   await expect.poll(() => read(page)).toContain('Milestones');
 
-  await click(`${page} .superdoc-fragment`);
+  await click("//*[contains(@class, 'superdoc-page')]//*[contains(@class, 'superdoc-text-run') and contains(., 'the outcome it will deliver')]", 'xpath');
   await click('.quick-menu summary');
   await click('[data-action="attachments"]');
   await execute(() => {
@@ -240,7 +250,7 @@ test(scenario, { timeout: 120_000 }, async (t) => {
     throw error;
   }
 
-  await click(`${page} .superdoc-fragment:not(:has(a[href^="https://quire.invalid/attachment/"]))`);
+  await click(`${page} .superdoc-fragment`);
   await click('.quick-menu summary');
   await click('[data-action="mail-merge"]');
   await supplyFile('#merge-source', 'recipients.csv', 'text/csv', Buffer.from('First name,City,SKU,Postal\nAda,London,490123456789,1540031A2-3').toString('base64'));
@@ -377,7 +387,7 @@ test(scenario, { timeout: 120_000 }, async (t) => {
   await click('#vba-add');
   await execute(() => {
     document.querySelector('#vba-new-name').value = 'SafariTools';
-    document.querySelector('#vba-source-edit').value = 'Option Explicit\nSub Stamp()\n ActiveDocument.Content.InsertAfter " Safari macro stamp."\nEnd Sub';
+    document.querySelector('#vba-source-edit').value = 'Option Explicit\nSub Stamp()\n Do\n  ActiveDocument.Content.InsertAfter " Safari macro stamp."\n  Exit Do\n Loop\nEnd Sub';
   });
   await click('#vba-apply');
   await expect.poll(() => read('#vba-status')).toBe('VBA module added to this draft.');

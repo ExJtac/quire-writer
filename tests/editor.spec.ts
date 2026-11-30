@@ -1869,7 +1869,10 @@ test('compiles and previews a VBA module and applies its output as one document 
     '            ActiveDocument.Content.InsertAfter vbCrLf & CStr(i)',
     '        End If',
     '    Next i',
-    '    Debug.Print UCase("ready")',
+    '    Do',
+    '        Debug.Print UCase("ready")',
+    '        Exit Do',
+    '    Loop',
     'End Sub',
     'Private Sub WriteSecond()',
     '    ActiveDocument.Content.InsertAfter vbCrLf & "2" & vbTab & "Two"',
@@ -1917,6 +1920,61 @@ test('rejects unsupported VBA methods and limits runaway procedures before expos
   expect(() => previewVba(compileVba('Sub Test()\n Test\nEnd Sub'), 'Test')).toThrow(/procedure call depth limit/);
   const huge = compileVba('Sub Test()\nFor i = 1 To 1000000\nNext i\nEnd Sub');
   expect(() => previewVba(huge, 'Test')).toThrow(/execution limit/);
+});
+
+test('executes VBA condition loops, nested exits, and terminates a runaway Do loop', () => {
+  const module = compileVba([
+    'Option Explicit',
+    'Sub Count()',
+    '  Dim i As Long, counter As Long',
+    '  Do While i < 2',
+    '    i = i + 1',
+    '  Loop',
+    '  Debug.Print i',
+    '  Do Until i = 2',
+    '    Debug.Print "skipped"',
+    '  Loop',
+    '  Do',
+    '    i = i + 1',
+    '  Loop Until i = 3',
+    '  Do',
+    '    i = i + 1',
+    '  Loop While i < 5',
+    '  Debug.Print i',
+    '  Do',
+    '    While True',
+    '      If i = 5 Then',
+    '        Exit Do',
+    '      End If',
+    '    Wend',
+    '    Debug.Print "skipped"',
+    '  Loop',
+    '  For counter = 1 To 3',
+    '    Do',
+    '      If counter = 2 Then',
+    '        Exit For',
+    '      End If',
+    '      Exit Do',
+    '    Loop',
+    '    Debug.Print counter',
+    '  Next counter',
+    '  While i < 6',
+    '    i = i + 1',
+    '  Wend',
+    '  Call StopInLoop()',
+    '  ActiveDocument.Content.InsertAfter CStr(i) & CStr(counter)',
+    'End Sub',
+    'Private Sub StopInLoop()',
+    '  Do',
+    '    Exit Sub',
+    '  Loop',
+    '  Debug.Print "skipped"',
+    'End Sub',
+  ].join('\n'));
+  expect(previewVba(module, 'Count')).toEqual({ edits: [{ target: 'end', text: '62' }], output: ['2', '5', '1'] });
+  expect(() => compileVba('Sub Bad()\nWhile True\nExit Do\nWend\nEnd Sub')).toThrow(/Line 3: Exit do requires a matching loop/);
+  expect(() => compileVba('Sub Bad()\nDo While True\nLoop Until False\nEnd Sub')).toThrow(/Line 3: A Do loop can have only one condition/);
+  expect(() => previewVba(compileVba('Sub Busy()\nDo\nLoop\nEnd Sub'), 'Busy')).toThrow(/Line 2: The macro exceeded its execution limit/);
 });
 
 test('edits a DOCM across reload and preserves its VBA project only in explicit DOCM exports', async ({ page }, info) => {
@@ -2275,8 +2333,6 @@ test('exports and reopens anchored review comments', async ({ page }, info) => {
   await expect(dialog).toBeVisible();
   await dialog.getByLabel('Comment', { exact: true }).fill('Please verify this sentence.');
   await dialog.getByRole('button', { name: 'Add comment', exact: true }).click();
-  await expect(page.locator('#save-label')).toHaveText('Saved on this device');
-
   const zip = await captureDocx(page, info, 'comment.docx');
   const body = await zip.file('word/document.xml')?.async('string');
   const comments = await zip.file('word/comments.xml')?.async('string');

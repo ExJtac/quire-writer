@@ -8,13 +8,17 @@ type Expression =
   | { kind: 'binary'; operator: string; left: Expression; right: Expression }
   | { kind: 'function'; name: string; argument: Expression };
 
+type LoopKind = 'do' | 'for';
+type ExitTarget = LoopKind | 'sub';
+type LoopCondition = { when: 'before' | 'after'; until: boolean; line: number; value: Expression };
 type Statement = { line: number } & (
   | { kind: 'assign'; name: string; value: Expression }
   | { kind: 'call'; name: string }
-  | { kind: 'exit' }
+  | { kind: 'exit'; target: ExitTarget }
   | { kind: 'output'; target: OutputTarget; value: Expression }
   | { kind: 'if'; branches: { line: number; condition: Expression; body: Statement[] }[]; otherwise: Statement[] }
   | { kind: 'for'; name: string; first: Expression; last: Expression; step: Expression; body: Statement[] }
+  | { kind: 'loop'; loopKind: 'do' | 'while'; condition?: LoopCondition; body: Statement[] }
 );
 
 type Procedure = { name: string; isPrivate: boolean; variables: Map<string, Scalar>; body: Statement[] };
@@ -179,15 +183,23 @@ export function compileVba(source: string) {
     const variables = new Map<string, Scalar>();
     const references = new Map<string, number>();
 
-    function block(until: string[], depth: number): Statement[] {
+    function referenceAt(line: number): (variable: string) => void {
+      return (variable) => { if (!references.has(variable)) references.set(variable, line); };
+    }
+
+    function loopCondition(input: Tokens, when: LoopCondition['when']): LoopCondition | undefined {
+      const clause = input.word;
+      if (clause !== 'while' && clause !== 'until') return;
+      input.require(clause);
+      return { when, until: clause === 'until', line: input.line, value: expression(input, referenceAt(input.line)) };
+    }
+
+    function block(until: string[], depth: number, loops: LoopKind[] = []): Statement[] {
       if (depth > maxNesting) problem(peek().line, 'The procedure is nested too deeply.');
       const body: Statement[] = [];
       while (cursor < lines.length && !until.includes(peek().word)) {
         const input = next();
         const { line } = input;
-        const referenceAt = (at: number) => (variable: string) => {
-          if (!references.has(variable)) references.set(variable, at);
-        };
         const reference = referenceAt(line);
         const read = () => expression(input, reference);
         if (input.take('dim')) {
@@ -203,19 +215,19 @@ export function compileVba(source: string) {
           input.require('then');
           input.end();
           const ends = ['elseif', 'else', 'end'];
-          const branches = [{ line, condition, body: block(ends, depth + 1) }];
+          const branches = [{ line, condition, body: block(ends, depth + 1, loops) }];
           while (peek().word === 'elseif') {
             const branch = next();
             branch.require('elseif');
             const test = expression(branch, referenceAt(branch.line));
             branch.require('then'); branch.end();
-            branches.push({ line: branch.line, condition: test, body: block(ends, depth + 1) });
+            branches.push({ line: branch.line, condition: test, body: block(ends, depth + 1, loops) });
           }
           let otherwise: Statement[] = [];
           if (peek().word === 'else') {
             const fallback = next();
             fallback.require('else'); fallback.end();
-            otherwise = block(['end'], depth + 1);
+            otherwise = block(['end'], depth + 1, loops);
           }
           const end = next();
           end.require('end'); end.require('if'); end.end();
@@ -229,15 +241,34 @@ export function compileVba(source: string) {
           const last = read();
           const step = input.take('step') ? read() : literal(1);
           input.end();
-          const children = block(['next'], depth + 1);
+          const children = block(['next'], depth + 1, [...loops, 'for']);
           const end = next();
           end.require('next');
           if (!end.empty && end.name().toLowerCase() !== variable) problem(end.line, 'Next must name the matching For variable.');
           end.end();
           body.push({ kind: 'for', line, name: variable, first, last, step, body: children });
+        } else if (input.take('do')) {
+          const first = loopCondition(input, 'before');
+          input.end();
+          const children = block(['loop'], depth + 1, [...loops, 'do']);
+          const end = next();
+          end.require('loop');
+          const last = loopCondition(end, 'after');
+          if (first && last) problem(end.line, 'A Do loop can have only one condition.');
+          end.end();
+          body.push({ kind: 'loop', loopKind: 'do', line, condition: first ?? last, body: children });
+        } else if (input.take('while')) {
+          const condition: LoopCondition = { when: 'before', until: false, line, value: read() };
+          input.end();
+          const children = block(['wend'], depth + 1, loops);
+          const end = next();
+          end.require('wend'); end.end();
+          body.push({ kind: 'loop', loopKind: 'while', line, condition, body: children });
         } else if (input.take('exit')) {
-          input.require('sub');
-          body.push({ kind: 'exit', line });
+          const target = input.name().toLowerCase();
+          if (target !== 'sub' && target !== 'for' && target !== 'do') problem(line, 'Expected Exit Sub, Exit For, or Exit Do.');
+          if (target !== 'sub' && !loops.includes(target)) problem(line, 'Exit ' + target + ' requires a matching loop.');
+          body.push({ kind: 'exit', line, target });
         } else {
           const call = input.take('call');
           const assign = !call && input.take('let');
@@ -400,17 +431,22 @@ export function previewVba(module: CompiledVba, entry: string): VbaPreview {
       }
     }
 
-    function block(body: Statement[]): boolean {
+    function continueLoop(condition: LoopCondition): boolean {
+      return truth(evaluate(condition.value, condition.line), condition.line) !== condition.until;
+    }
+
+    function block(body: Statement[]): ExitTarget | undefined {
       for (const statement of body) {
         const { line } = statement;
         tick(line);
         switch (statement.kind) {
           case 'assign': set(statement.name, evaluate(statement.value, line), line); break;
           case 'call': run(module.procedures.get(statement.name)!, depth + 1, line); break;
-          case 'exit': return true;
+          case 'exit': return statement.target;
           case 'if': {
             const branch = statement.branches.find(({ line: testLine, condition }) => truth(evaluate(condition, testLine), testLine));
-            if (block(branch?.body ?? statement.otherwise)) return true;
+            const exit = block(branch?.body ?? statement.otherwise);
+            if (exit) return exit;
             break;
           }
           case 'for': {
@@ -422,8 +458,21 @@ export function previewVba(module: CompiledVba, entry: string): VbaPreview {
             const counter = () => numberValue(values.get(statement.name)!, line);
             while (stride > 0 ? counter() <= last : counter() >= last) {
               tick(line);
-              if (block(statement.body)) return true;
+              const exit = block(statement.body);
+              if (exit === 'for') break;
+              if (exit) return exit;
               set(statement.name, numericResult(counter() + stride, line), line);
+            }
+            break;
+          }
+          case 'loop': {
+            const { condition } = statement;
+            while (condition?.when !== 'before' || continueLoop(condition)) {
+              tick(line);
+              const exit = block(statement.body);
+              if (exit === 'do' && statement.loopKind === 'do') break;
+              if (exit) return exit;
+              if (condition?.when === 'after' && !continueLoop(condition)) break;
             }
             break;
           }
@@ -444,7 +493,7 @@ export function previewVba(module: CompiledVba, entry: string): VbaPreview {
           }
         }
       }
-      return false;
+      return undefined;
     }
 
     block(procedure.body);

@@ -459,7 +459,7 @@ test('desktop inspects and edits VBA, then saves Word files and source through n
     await expect(inspector.getByRole('status')).toHaveText('VBA source applied to this draft. Stored signatures were removed.');
     await inspector.getByRole('button', { name: 'Add standard module', exact: true }).click();
     await inspector.getByLabel('New module name').fill('DesktopTools');
-    await inspector.getByLabel('Edit module source').fill('Option Explicit\nSub Stamp()\n ActiveDocument.Content.InsertAfter " Desktop macro stamp."\nEnd Sub');
+    await inspector.getByLabel('Edit module source').fill('Option Explicit\nSub Stamp()\n Do\n  ActiveDocument.Content.InsertAfter " Desktop macro stamp."\n  Exit Do\n Loop\nEnd Sub');
     await inspector.getByRole('button', { name: 'Add module', exact: true }).click();
     await expect(inspector.getByRole('status')).toHaveText('VBA module added to this draft.');
     await inspector.getByRole('button', { name: 'Compile module' }).click();

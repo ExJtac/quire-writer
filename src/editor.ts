@@ -182,9 +182,10 @@ export function prepareMediaLink(engine: SuperDoc): (href: string, label: string
   const presentation = presentationFor(engine);
   const editor = presentation?.getActiveEditor();
   const original = editor?.state.doc;
+  const story = presentation?.getActiveStoryLocator();
   const selection = editor?.doc.selection.current();
   return (href, label) => {
-    if (!editor?.isEditable || !selection?.empty || !selection.target ||
+    if (!editor?.isEditable || !selection?.empty || !selection.target || (story && story.storyType !== 'body') ||
         (selection.target.story && selection.target.story.storyType !== 'body')) {
       throw new Error('Place the cursor in the document body before inserting a media link.');
     }
@@ -193,7 +194,7 @@ export function prepareMediaLink(engine: SuperDoc): (href: string, label: string
     const result = editor.doc.hyperlinks.insert({
       target: { kind: 'text', ...point },
       text: label,
-      link: { destination: { href }, tooltip: 'Play the document attachment in Quire Writer' },
+      link: { destination: { href } },
     });
     if (!result.success) throw new Error(result.failure.message);
   };
